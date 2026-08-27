@@ -1,0 +1,3 @@
+1. Sell to vendor for profit - If AH buy it now price is lower than the price to sell to a vendor by X amount. Alert.
+2. Profit per Push - If enabled, wait until there is X amount of total profit available across all auctions before alert.
+3. Cross-server sale - If an item is X gold below price on another server alert.
