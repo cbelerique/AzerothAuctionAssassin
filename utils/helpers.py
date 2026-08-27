@@ -1,4 +1,6 @@
 import time
+import re
+import html
 
 
 def create_oribos_exchange_pet_link(realm_name, pet_id, region):
@@ -57,3 +59,29 @@ def create_embed(title, description, fields):
 
 def split_list(lst, max_size):
     return [lst[i : i + max_size] for i in range(0, len(lst), max_size)]
+
+
+def format_embed_for_telegram(embed):
+    """Convert a Discord-style embed dict (title/description/fields/footer) into
+    a Telegram HTML message, preserving the `**bold**` and `` `code` `` markers
+    our own alert text already uses."""
+
+    def esc(text):
+        return html.escape(str(text), quote=False)
+
+    lines = [f"<b>{esc(embed['title'])}</b>"]
+    if embed.get("description"):
+        lines.append(esc(embed["description"]))
+
+    for field in embed.get("fields", []):
+        lines.append(f"\n<b>{esc(field['name'])}</b>")
+        lines.append(esc(field["value"]))
+
+    footer_text = embed.get("footer", {}).get("text")
+    if footer_text:
+        lines.append(f"\n<i>{esc(footer_text)}</i>")
+
+    text = "\n".join(lines)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    return text

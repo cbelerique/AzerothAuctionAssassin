@@ -185,7 +185,7 @@ class Alerts(QThread):
                 # send alerts
                 if auction not in self.alert_record:
                     # # old method one message per item
-                    # mega_data.send_discord_message(message)
+                    # mega_data.send_telegram_message(message)
                     embed_fields.append(
                         {
                             "name": embed_name,
@@ -210,7 +210,7 @@ class Alerts(QThread):
                     item_embed = create_embed(
                         f"{mega_data.REGION} SNIPE FOUND!", desc, chunk
                     )
-                    mega_data.send_discord_embed(item_embed)
+                    mega_data.send_telegram_embed(item_embed)
 
         def check_token_price():
             try:
@@ -223,7 +223,7 @@ class Alerts(QThread):
                             f"**Token Price:** {token_price:,} gold\n**Threshold:** {mega_data.TOKEN_PRICE:,} gold\n**Region:** {mega_data.REGION}",
                             [],
                         )
-                        mega_data.send_discord_embed(token_embed)
+                        mega_data.send_telegram_embed(token_embed)
             except Exception as e:
                 print(f"Error checking token price: {e}")
 
@@ -927,13 +927,13 @@ class Alerts(QThread):
 
         # start app here
         if mega_data.DEBUG:
-            mega_data.send_discord_message(
+            mega_data.send_telegram_message(
                 "DEBUG MODE: starting mega alerts to run once and then exit operations"
             )
             # for debugging one realm at a time
             main_single()
         else:
-            mega_data.send_discord_message(
+            mega_data.send_telegram_message(
                 "🟢Starting mega alerts and scan all AH data instantly.🟢\n"
                 + "🟢These first few messages might be old.🟢\n"
                 + "🟢All future messages will release seconds after the new data is available.🟢"
