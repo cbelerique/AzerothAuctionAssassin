@@ -431,6 +431,142 @@ async function sendDiscordMessage(webhook, message, postToDiscord = true) {
   }
 }
 
+const TELEGRAM_MESSAGE_TIMEOUT_MS = 5000
+const TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+
+/**
+ * Split text into <= max_length chunks on line boundaries so HTML tags
+ * (which never span multiple lines in our messages) don't get cut in half.
+ */
+function chunkTelegramMessage(text, maxLength = TELEGRAM_MAX_MESSAGE_LENGTH) {
+  if (text.length <= maxLength) return [text]
+  const chunks = []
+  let current = ""
+  for (const line of text.split("\n")) {
+    const candidate = current ? `${current}\n${line}` : line
+    if (candidate.length > maxLength) {
+      if (current) chunks.push(current)
+      current = line
+    } else {
+      current = candidate
+    }
+  }
+  if (current) chunks.push(current)
+  return chunks
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+}
+
+/**
+ * Convert a Discord-style embed (title/description/fields) into a Telegram
+ * HTML message, preserving the bold and code markers our alert text uses.
+ */
+function formatEmbedForTelegram(embed) {
+  const lines = [`<b>${escapeHtml(embed.title)}</b>`]
+  if (embed.description) lines.push(escapeHtml(embed.description))
+  for (const field of embed.fields || []) {
+    lines.push(`\n<b>${escapeHtml(field.name)}</b>`)
+    lines.push(escapeHtml(field.value))
+  }
+  let text = lines.join("\n")
+  text = text.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+  text = text.replace(/`([^`]+)`/g, "<code>$1</code>")
+  return text
+}
+
+/**
+ * POST to the Telegram Bot API with an AbortController timeout so stalled
+ * requests don't block the alert loop.
+ * @returns {Promise<Response|null>} null on timeout
+ */
+async function fetchTelegram(botToken, chatId, text) {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => {
+    controller.abort()
+  }, TELEGRAM_MESSAGE_TIMEOUT_MS)
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      }
+    )
+    clearTimeout(timeoutId)
+    return response
+  } catch (error) {
+    clearTimeout(timeoutId)
+    if (error.name === "AbortError") {
+      logError(
+        `Telegram message request timed out after ${TELEGRAM_MESSAGE_TIMEOUT_MS}ms`
+      )
+      return null
+    }
+    throw error
+  }
+}
+
+async function sendTelegramText(botToken, chatId, text, postToTelegram) {
+  if (!postToTelegram) return false
+  try {
+    const token = botToken && String(botToken).trim()
+    const chat = chatId && String(chatId).trim()
+    if (!token || !chat) {
+      logError(
+        "Telegram alerts are enabled but TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing or empty"
+      )
+      return false
+    }
+    for (const chunk of chunkTelegramMessage(text)) {
+      const response = await fetchTelegram(token, chat, chunk)
+      if (!response) return false
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => "Unknown error")
+        logError(
+          `Telegram message failed: ${response.status} ${response.statusText}`,
+          errorText
+        )
+        return false
+      }
+    }
+    return true
+  } catch (error) {
+    logError("Failed to send Telegram message:", error)
+    return false
+  }
+}
+
+/**
+ * Send a Discord-style embed as a Telegram message
+ */
+async function sendTelegramEmbed(botToken, chatId, embed, postToTelegram) {
+  return sendTelegramText(
+    botToken,
+    chatId,
+    formatEmbedForTelegram(embed),
+    postToTelegram
+  )
+}
+
+/**
+ * Send a plain text Telegram message
+ */
+async function sendTelegramMessage(botToken, chatId, message, postToTelegram) {
+  return sendTelegramText(botToken, chatId, escapeHtml(message), postToTelegram)
+}
+
 /**
  * Main data class for managing auction house sniper configuration and state
  * Handles loading configuration, desired items, ilvl rules, and pet rules
@@ -446,6 +582,11 @@ class MegaData {
     )
     this.IN_APP_ALERTS_ENABLED = Boolean(
       this.cfg.IN_APP_ALERTS_ENABLED ?? false
+    )
+    this.TELEGRAM_BOT_TOKEN = this.cfg.TELEGRAM_BOT_TOKEN
+    this.TELEGRAM_CHAT_ID = this.cfg.TELEGRAM_CHAT_ID
+    this.TELEGRAM_ALERTS_ENABLED = Boolean(
+      this.cfg.TELEGRAM_ALERTS_ENABLED ?? false
     )
 
     // Set optional configuration variables with defaults
@@ -832,6 +973,30 @@ class MegaData {
       postToDiscord: this.DISCORD_ALERTS_ENABLED,
       notifyApp: this.IN_APP_ALERTS_ENABLED,
     })
+  }
+
+  /**
+   * Send a Telegram message using the configured bot
+   */
+  send_telegram_message(message) {
+    return sendTelegramMessage(
+      this.TELEGRAM_BOT_TOKEN,
+      this.TELEGRAM_CHAT_ID,
+      message,
+      this.TELEGRAM_ALERTS_ENABLED
+    )
+  }
+
+  /**
+   * Send a Discord-style embed as a Telegram message using the configured bot
+   */
+  send_telegram_embed(embed) {
+    return sendTelegramEmbed(
+      this.TELEGRAM_BOT_TOKEN,
+      this.TELEGRAM_CHAT_ID,
+      embed,
+      this.TELEGRAM_ALERTS_ENABLED
+    )
   }
 
   /**
@@ -1759,6 +1924,7 @@ async function runAlerts(state, progress, runOnce = false) {
           chunk
         )
         await state.send_discord_embed(item_embed)
+        await state.send_telegram_embed(item_embed)
       }
     }
   }
@@ -1782,6 +1948,7 @@ async function runAlerts(state, progress, runOnce = false) {
               []
             )
             await state.send_discord_embed(token_embed)
+            await state.send_telegram_embed(token_embed)
             last_token_price = token_price // Store the price after sending alert
           }
         } else {
@@ -2934,6 +3101,12 @@ async function main() {
       "DEBUG MODE: starting mega alerts to run once and then exit operations",
       state.DISCORD_ALERTS_ENABLED
     )
+    await sendTelegramMessage(
+      state.TELEGRAM_BOT_TOKEN,
+      state.TELEGRAM_CHAT_ID,
+      "DEBUG MODE: starting mega alerts to run once and then exit operations",
+      state.TELEGRAM_ALERTS_ENABLED
+    )
     await runAlerts(state, () => {}, true)
   } else {
     await sendDiscordMessage(
@@ -2942,6 +3115,14 @@ async function main() {
         "🟢These first few messages might be old.🟢\n" +
         "🟢All future messages will release seconds after the new data is available.🟢",
       state.DISCORD_ALERTS_ENABLED
+    )
+    await sendTelegramMessage(
+      state.TELEGRAM_BOT_TOKEN,
+      state.TELEGRAM_CHAT_ID,
+      "🟢Starting mega alerts and scan all AH data instantly.🟢\n" +
+        "🟢These first few messages might be old.🟢\n" +
+        "🟢All future messages will release seconds after the new data is available.🟢",
+      state.TELEGRAM_ALERTS_ENABLED
     )
     await delay(1000)
     await runAlerts(state, (msg) => log("[progress]", msg))
@@ -2958,4 +3139,5 @@ module.exports = {
   requestStop,
   reset,
   MegaData,
+  sendTelegramMessage,
 }

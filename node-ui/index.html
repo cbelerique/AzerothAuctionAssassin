@@ -89,6 +89,14 @@
                 Configure your snipes, launch alerts, and track logs from one
                 place.
               </p>
+              <button
+                type="button"
+                class="primary"
+                id="open-onboarding-btn"
+                style="margin-bottom: 16px"
+              >
+                Run Setup Wizard
+              </button>
               <div class="home-links">
                 <a
                   class="ghost-link"
@@ -270,6 +278,56 @@
               </div>
             </label>
             <label
+              title="Message @BotFather on Telegram, send /newbot, and paste the token it gives you here."
+            >
+              Telegram Bot Token
+              <div class="sensitive-input-wrapper">
+                <input
+                  name="TELEGRAM_BOT_TOKEN"
+                  type="password"
+                  autocomplete="off"
+                  class="sensitive-input"
+                />
+                <button
+                  type="button"
+                  class="ghost show-sensitive-btn"
+                  data-field="TELEGRAM_BOT_TOKEN"
+                  title="Show value"
+                >
+                  Show
+                </button>
+              </div>
+            </label>
+            <label
+              title="Send your bot any message, then click Detect to look up your chat ID automatically."
+            >
+              Telegram Chat ID
+              <div class="sensitive-input-wrapper">
+                <input
+                  name="TELEGRAM_CHAT_ID"
+                  type="text"
+                  autocomplete="off"
+                  class="sensitive-input"
+                />
+                <button
+                  type="button"
+                  class="ghost"
+                  id="detect-telegram-chat-id-btn"
+                  title="Message your bot first, then click this to auto-detect the chat ID"
+                >
+                  Detect
+                </button>
+                <button
+                  type="button"
+                  class="ghost"
+                  id="test-telegram-btn"
+                  title="Send a test message to confirm your Telegram bot is working"
+                >
+                  Send Test
+                </button>
+              </div>
+            </label>
+            <label
               title="Go to https://develop.battle.net/access/clients and create a client, get the blizzard oauth client and secret ids."
             >
               WoW Client ID
@@ -308,6 +366,14 @@
                   title="Show value"
                 >
                   Show
+                </button>
+                <button
+                  type="button"
+                  class="ghost"
+                  id="validate-blizzard-btn"
+                  title="Check that these credentials work with Blizzard's API"
+                >
+                  Validate
                 </button>
               </div>
             </label>
@@ -421,8 +487,17 @@
             <div class="toggles">
               <label
                 title="Post auction alerts to your Discord webhook when mega alerts are running."
-                ><input type="checkbox" name="DISCORD_ALERTS_ENABLED" checked />
-                Send alerts to Discord</label
+                ><input type="checkbox" name="DISCORD_ALERTS_ENABLED" /> Send
+                alerts to Discord</label
+              >
+              <label
+                title="Post auction alerts to your Telegram bot when mega alerts are running."
+                ><input
+                  type="checkbox"
+                  name="TELEGRAM_ALERTS_ENABLED"
+                  checked
+                />
+                Send alerts to Telegram</label
               >
               <label
                 title="Show the same alert embeds in the Alerts tab (Table / Discord / Details). Does not affect the Logs tab."
@@ -1109,6 +1184,153 @@
         </section>
       </main>
     </div>
+
+    <div
+      id="onboarding-overlay"
+      class="onboarding-overlay"
+      style="display: none"
+    >
+      <div class="onboarding-modal">
+        <div class="onboarding-header">
+          <div class="onboarding-title">Setup Wizard</div>
+          <button
+            type="button"
+            class="ghost onboarding-close"
+            id="onboarding-close-btn"
+            title="Close"
+          >
+            ✕
+          </button>
+        </div>
+        <div
+          class="onboarding-steps-indicator"
+          id="onboarding-steps-indicator"
+        ></div>
+
+        <div class="onboarding-body">
+          <div class="onboarding-step" data-step="welcome">
+            <h2>Welcome to Azeroth Auction Assassin</h2>
+            <p class="muted">
+              This wizard connects your Blizzard API access and Telegram alerts,
+              picks a region, and adds your first item to snipe. It takes about
+              five minutes. You can re-run it anytime from the Home screen.
+            </p>
+          </div>
+
+          <div
+            class="onboarding-step"
+            data-step="blizzard"
+            style="display: none"
+          >
+            <h2>Connect to Blizzard</h2>
+            <p class="muted">
+              Go to
+              <a
+                href="https://develop.battle.net/access/clients"
+                target="_blank"
+                rel="noopener noreferrer"
+                >develop.battle.net/access/clients</a
+              >, sign in with a Blizzard account, and create a client. Copy the
+              Client ID and Client Secret below.
+            </p>
+            <label
+              >WoW Client ID
+              <input type="text" id="ob-client-id" autocomplete="off" />
+            </label>
+            <label
+              >WoW Client Secret
+              <input type="password" id="ob-client-secret" autocomplete="off" />
+            </label>
+            <button type="button" class="ghost" id="ob-validate-blizzard-btn">
+              Validate
+            </button>
+            <div class="onboarding-status" id="ob-blizzard-status"></div>
+          </div>
+
+          <div
+            class="onboarding-step"
+            data-step="telegram"
+            style="display: none"
+          >
+            <h2>Connect Telegram</h2>
+            <ol class="onboarding-instructions">
+              <li>Open Telegram and message <strong>@BotFather</strong></li>
+              <li>Send <code>/newbot</code> and follow the prompts</li>
+              <li>Copy the token it gives you and paste it below</li>
+            </ol>
+            <label
+              >Telegram Bot Token
+              <input
+                type="password"
+                id="ob-telegram-token"
+                autocomplete="off"
+              />
+            </label>
+            <p class="muted">
+              Now send any message to your new bot in Telegram (e.g. "hi"), then
+              click Detect Chat ID.
+            </p>
+            <button type="button" class="ghost" id="ob-detect-chat-id-btn">
+              Detect Chat ID
+            </button>
+            <label
+              >Telegram Chat ID
+              <input type="text" id="ob-telegram-chat-id" autocomplete="off" />
+            </label>
+            <button type="button" class="ghost" id="ob-test-telegram-btn">
+              Send Test Message
+            </button>
+            <div class="onboarding-status" id="ob-telegram-status"></div>
+          </div>
+
+          <div class="onboarding-step" data-step="region" style="display: none">
+            <h2>Pick your region</h2>
+            <label
+              >WoW Region
+              <select id="ob-region">
+                <option value="NA">NA</option>
+                <option value="EU">EU</option>
+                <option value="NACLASSIC">NA Classic</option>
+                <option value="EUCLASSIC">EU Classic</option>
+                <option value="NASODCLASSIC">NA Season of Discovery</option>
+                <option value="EUSODCLASSIC">EU Season of Discovery</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="onboarding-step" data-step="item" style="display: none">
+            <h2>Add your first item to snipe</h2>
+            <p class="muted">
+              Find item IDs in a wowhead.com item URL, e.g.
+              wowhead.com/item=194641 → 194641. You can add more anytime from
+              the Items tab, including bulk import.
+            </p>
+            <label
+              >Item ID
+              <input type="text" id="ob-item-id" />
+            </label>
+            <label
+              >Alert if buyout price is below (gold)
+              <input type="number" id="ob-item-price" min="0" />
+            </label>
+          </div>
+
+          <div class="onboarding-step" data-step="finish" style="display: none">
+            <h2>You're all set!</h2>
+            <p class="muted">
+              Your settings have been saved. Click "Save &amp; Finish" to close
+              this wizard, or start scanning right away.
+            </p>
+          </div>
+        </div>
+
+        <div class="onboarding-footer">
+          <button type="button" class="ghost" id="ob-back-btn">Back</button>
+          <button type="button" class="primary" id="ob-next-btn">Next</button>
+        </div>
+      </div>
+    </div>
+
     <script src="./realm-data.js"></script>
     <script src="./renderer.js"></script>
   </body>

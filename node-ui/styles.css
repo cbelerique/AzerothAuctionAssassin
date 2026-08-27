@@ -1839,3 +1839,144 @@ fieldset.alerts-view-toggle > legend {
     max-height: 250px;
   }
 }
+
+/* Onboarding / Setup Wizard */
+.onboarding-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  padding: 24px;
+}
+
+.onboarding-modal {
+  width: min(560px, 100%);
+  max-height: 90vh;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.onboarding-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.onboarding-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.onboarding-close {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 16px;
+  padding: 4px 10px;
+}
+
+.onboarding-close:hover {
+  color: var(--text);
+}
+
+.onboarding-steps-indicator {
+  display: flex;
+  gap: 6px;
+  padding: 12px 20px 0;
+}
+
+.onboarding-steps-indicator .dot {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+.onboarding-steps-indicator .dot.active {
+  background: linear-gradient(120deg, var(--accent), var(--accent-2));
+}
+
+.onboarding-steps-indicator .dot.done {
+  background: var(--accent-2);
+}
+
+.onboarding-body {
+  padding: 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.onboarding-step {
+  flex-direction: column;
+  gap: 4px;
+}
+
+.onboarding-step h2 {
+  margin: 0 0 4px 0;
+  font-size: 20px;
+}
+
+.onboarding-step label {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+  color: var(--text);
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.onboarding-step input,
+.onboarding-step select {
+  width: 100%;
+}
+
+.onboarding-instructions {
+  color: var(--text);
+  padding-left: 20px;
+  margin: 8px 0;
+  line-height: 1.6;
+}
+
+.onboarding-instructions code {
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.onboarding-status {
+  min-height: 20px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.onboarding-status.success {
+  color: var(--success);
+}
+
+.onboarding-status.error {
+  color: var(--danger);
+}
+
+.onboarding-status.pending {
+  color: var(--muted);
+}
+
+.onboarding-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--border);
+}

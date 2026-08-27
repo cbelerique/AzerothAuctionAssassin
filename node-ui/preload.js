@@ -61,4 +61,13 @@ contextBridge.exposeInMainWorld("aaa", {
     ipcRenderer.invoke("restore-backup", { target, filename }),
   checkForUpdates: () => ipcRenderer.invoke("check-for-updates"),
   getAppVersion: () => ipcRenderer.invoke("get-app-version"),
+  validateBlizzardCredentials: (clientId, clientSecret) =>
+    ipcRenderer.invoke("validate-blizzard-credentials", {
+      clientId,
+      clientSecret,
+    }),
+  detectTelegramChatId: (botToken) =>
+    ipcRenderer.invoke("detect-telegram-chat-id", { botToken }),
+  sendTelegramTest: (botToken, chatId) =>
+    ipcRenderer.invoke("send-telegram-test", { botToken, chatId }),
 })

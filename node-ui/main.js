@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron")
 const path = require("path")
 const fs = require("fs")
 const https = require("https")
+const { fetch } = require("undici")
 
 // Get current app version
 const CURRENT_VERSION = require("../package.json").version
@@ -217,6 +218,8 @@ function ensureDataFiles() {
   const defaults = {
     [FILES.megaData]: {
       MEGA_WEBHOOK_URL: "",
+      TELEGRAM_BOT_TOKEN: "",
+      TELEGRAM_CHAT_ID: "",
       WOW_CLIENT_ID: "",
       WOW_CLIENT_SECRET: "",
       AUTHENTICATION_TOKEN: "",
@@ -235,7 +238,8 @@ function ensureDataFiles() {
       REFRESH_ALERTS: false,
       DEBUG: false,
       FACTION: "all",
-      DISCORD_ALERTS_ENABLED: true,
+      DISCORD_ALERTS_ENABLED: false,
+      TELEGRAM_ALERTS_ENABLED: true,
       IN_APP_ALERTS_ENABLED: false,
       ALERT_SOUND_ENABLED: false,
       ALERT_SOUND_VOLUME: 70,
@@ -272,6 +276,7 @@ function normalizeMegaData(input) {
     "REFRESH_ALERTS",
     "DEBUG",
     "DISCORD_ALERTS_ENABLED",
+    "TELEGRAM_ALERTS_ENABLED",
     "IN_APP_ALERTS_ENABLED",
     "ALERT_SOUND_ENABLED",
   ])
@@ -285,7 +290,8 @@ function normalizeMegaData(input) {
   ])
 
   const output = {
-    DISCORD_ALERTS_ENABLED: true,
+    DISCORD_ALERTS_ENABLED: false,
+    TELEGRAM_ALERTS_ENABLED: true,
     IN_APP_ALERTS_ENABLED: false,
     ALERT_SOUND_ENABLED: false,
     ALERT_SOUND_VOLUME: 70,
@@ -616,6 +622,8 @@ function setupIpc() {
       path.join(DATA_DIR, "example_mega_data.json"),
       {
         MEGA_WEBHOOK_URL: "",
+        TELEGRAM_BOT_TOKEN: "",
+        TELEGRAM_CHAT_ID: "",
         WOW_CLIENT_ID: "",
         WOW_CLIENT_SECRET: "",
         AUTHENTICATION_TOKEN: "",
@@ -634,7 +642,8 @@ function setupIpc() {
         REFRESH_ALERTS: false,
         DEBUG: false,
         FACTION: "all",
-        DISCORD_ALERTS_ENABLED: true,
+        DISCORD_ALERTS_ENABLED: false,
+        TELEGRAM_ALERTS_ENABLED: true,
         IN_APP_ALERTS_ENABLED: false,
         ALERT_SOUND_ENABLED: false,
         ALERT_SOUND_VOLUME: 70,
@@ -1073,6 +1082,75 @@ function setupIpc() {
       }
     }
     return { stopped: true }
+  })
+
+  // Onboarding / settings validation helpers. These run in the main process
+  // so they aren't subject to renderer CORS restrictions.
+  ipcMain.handle(
+    "validate-blizzard-credentials",
+    async (_event, { clientId, clientSecret }) => {
+      try {
+        const response = await fetch("https://oauth.battle.net/token", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Authorization: `Basic ${Buffer.from(
+              `${clientId}:${clientSecret}`
+            ).toString("base64")}`,
+          },
+          body: "grant_type=client_credentials",
+        })
+        if (!response.ok) {
+          return {
+            valid: false,
+            error: `Blizzard rejected these credentials (${response.status}).`,
+          }
+        }
+        const data = await response.json()
+        return { valid: Boolean(data.access_token) }
+      } catch (err) {
+        return { valid: false, error: err.message || String(err) }
+      }
+    }
+  )
+
+  ipcMain.handle("detect-telegram-chat-id", async (_event, { botToken }) => {
+    try {
+      const response = await fetch(
+        `https://api.telegram.org/bot${botToken}/getUpdates`
+      )
+      if (!response.ok) {
+        return {
+          error: `Telegram rejected this bot token (${response.status}).`,
+        }
+      }
+      const data = await response.json()
+      const results = data.result || []
+      if (results.length === 0) {
+        return { chatId: null }
+      }
+      const last = results[results.length - 1]
+      const chatId = last.message?.chat?.id ?? last.channel_post?.chat?.id
+      return { chatId: chatId ? String(chatId) : null }
+    } catch (err) {
+      return { error: err.message || String(err) }
+    }
+  })
+
+  ipcMain.handle("send-telegram-test", async (_event, { botToken, chatId }) => {
+    try {
+      const megaAlertsPath = path.join(__dirname, "mega-alerts.js")
+      const megaAlerts = require(megaAlertsPath)
+      const ok = await megaAlerts.sendTelegramMessage(
+        botToken,
+        chatId,
+        "Azeroth Auction Assassin: Telegram alerts are working!",
+        true
+      )
+      return { success: ok === true }
+    } catch (err) {
+      return { success: false, error: err.message || String(err) }
+    }
   })
 
   // Realm list handlers

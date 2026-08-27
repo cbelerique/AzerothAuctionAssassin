@@ -2735,6 +2735,8 @@ function renderMegaForm(data) {
       if (el.name === "USE_POST_MIDNIGHT_ILVL") {
         el.checked = Boolean(data[el.name] ?? true)
       } else if (el.name === "DISCORD_ALERTS_ENABLED") {
+        el.checked = Boolean(data[el.name] ?? false)
+      } else if (el.name === "TELEGRAM_ALERTS_ENABLED") {
         el.checked = Boolean(data[el.name] ?? true)
       } else if (el.name === "IN_APP_ALERTS_ENABLED") {
         el.checked = Boolean(data[el.name] ?? false)
@@ -3733,10 +3735,11 @@ async function saveMegaData(skipValidation = false) {
 
   if (!skipValidation) {
     const discordOn = Boolean(data.DISCORD_ALERTS_ENABLED)
+    const telegramOn = Boolean(data.TELEGRAM_ALERTS_ENABLED)
     const inAppOn = Boolean(data.IN_APP_ALERTS_ENABLED)
-    if (!discordOn && !inAppOn) {
+    if (!discordOn && !telegramOn && !inAppOn) {
       showToast(
-        "Enable at least one: Send alerts to Discord, or Show alerts in the app.",
+        "Enable at least one: Send alerts to Discord, Send alerts to Telegram, or Show alerts in the app.",
         "error"
       )
       return false
@@ -3785,6 +3788,22 @@ async function saveMegaData(skipValidation = false) {
           "Discord Webhook URL value is invalid. Contact the devs on discord."
         showToast(errorMsg, "error")
         megaForm.MEGA_WEBHOOK_URL?.focus()
+        return false
+      }
+    }
+
+    if (telegramOn) {
+      const botToken = (data.TELEGRAM_BOT_TOKEN || "").trim()
+      const chatId = (data.TELEGRAM_CHAT_ID || "").trim()
+      if (!botToken || !chatId) {
+        showToast(
+          "Telegram Bot Token and Chat ID cannot be empty when Telegram alerts are enabled.",
+          "error"
+        )
+        ;(botToken
+          ? megaForm.TELEGRAM_CHAT_ID
+          : megaForm.TELEGRAM_BOT_TOKEN
+        )?.focus()
         return false
       }
     }
@@ -4959,6 +4978,357 @@ for (const m of ALERT_VIEW_MODES) {
   })
 }
 
+/**
+ * Setup handlers for the Settings-page "Validate"/"Detect"/"Send Test" buttons
+ */
+function setupChannelTestButtons() {
+  const validateBlizzardBtn = document.getElementById("validate-blizzard-btn")
+  validateBlizzardBtn?.addEventListener("click", async () => {
+    const clientId = (megaForm.WOW_CLIENT_ID.value || "").trim()
+    const clientSecret = (megaForm.WOW_CLIENT_SECRET.value || "").trim()
+    if (!clientId || !clientSecret) {
+      showToast("Enter both WoW Client ID and Client Secret first.", "error")
+      return
+    }
+    validateBlizzardBtn.disabled = true
+    validateBlizzardBtn.textContent = "Validating..."
+    try {
+      const result = await window.aaa.validateBlizzardCredentials(
+        clientId,
+        clientSecret
+      )
+      if (result.valid) {
+        showToast("Blizzard credentials are valid!", "success")
+      } else {
+        showToast(
+          result.error || "Blizzard rejected these credentials.",
+          "error"
+        )
+      }
+    } finally {
+      validateBlizzardBtn.disabled = false
+      validateBlizzardBtn.textContent = "Validate"
+    }
+  })
+
+  const detectChatIdBtn = document.getElementById("detect-telegram-chat-id-btn")
+  detectChatIdBtn?.addEventListener("click", async () => {
+    const botToken = (megaForm.TELEGRAM_BOT_TOKEN.value || "").trim()
+    if (!botToken) {
+      showToast("Enter your Telegram bot token first.", "error")
+      return
+    }
+    detectChatIdBtn.disabled = true
+    detectChatIdBtn.textContent = "Detecting..."
+    try {
+      const result = await window.aaa.detectTelegramChatId(botToken)
+      if (result.chatId) {
+        megaForm.TELEGRAM_CHAT_ID.value = result.chatId
+        showToast(`Found chat ID: ${result.chatId}`, "success")
+      } else if (result.error) {
+        showToast(result.error, "error")
+      } else {
+        showToast(
+          "No messages found yet. Send your bot a message in Telegram first, then try again.",
+          "error"
+        )
+      }
+    } finally {
+      detectChatIdBtn.disabled = false
+      detectChatIdBtn.textContent = "Detect"
+    }
+  })
+
+  const testTelegramBtn = document.getElementById("test-telegram-btn")
+  testTelegramBtn?.addEventListener("click", async () => {
+    const botToken = (megaForm.TELEGRAM_BOT_TOKEN.value || "").trim()
+    const chatId = (megaForm.TELEGRAM_CHAT_ID.value || "").trim()
+    if (!botToken || !chatId) {
+      showToast("Enter both Telegram bot token and chat ID first.", "error")
+      return
+    }
+    testTelegramBtn.disabled = true
+    testTelegramBtn.textContent = "Sending..."
+    try {
+      const result = await window.aaa.sendTelegramTest(botToken, chatId)
+      if (result.success) {
+        showToast("Test message sent, check Telegram!", "success")
+      } else {
+        showToast(result.error || "Failed to send test message.", "error")
+      }
+    } finally {
+      testTelegramBtn.disabled = false
+      testTelegramBtn.textContent = "Send Test"
+    }
+  })
+}
+
+/* ------------------------------------------------------------------ *
+ * Onboarding / Setup Wizard
+ * ------------------------------------------------------------------ */
+const ONBOARDING_STEPS = [
+  "welcome",
+  "blizzard",
+  "telegram",
+  "region",
+  "item",
+  "finish",
+]
+const ONBOARDING_DISMISSED_KEY = "aaa-onboarding-dismissed"
+let onboardingStepIndex = 0
+
+function onboardingEl(id) {
+  return document.getElementById(id)
+}
+
+function setOnboardingStatus(step, message, type) {
+  const el = onboardingEl(
+    step === "blizzard" ? "ob-blizzard-status" : "ob-telegram-status"
+  )
+  if (!el) return
+  el.textContent = message
+  el.className = `onboarding-status ${type || ""}`
+}
+
+function renderOnboardingIndicator() {
+  const indicator = onboardingEl("onboarding-steps-indicator")
+  if (!indicator) return
+  indicator.innerHTML = ""
+  ONBOARDING_STEPS.forEach((_, i) => {
+    const dot = document.createElement("div")
+    dot.className = "dot"
+    if (i < onboardingStepIndex) dot.classList.add("done")
+    if (i === onboardingStepIndex) dot.classList.add("active")
+    indicator.appendChild(dot)
+  })
+}
+
+function showOnboardingStep(index) {
+  onboardingStepIndex = Math.max(
+    0,
+    Math.min(ONBOARDING_STEPS.length - 1, index)
+  )
+  const current = ONBOARDING_STEPS[onboardingStepIndex]
+  document.querySelectorAll(".onboarding-step").forEach((el) => {
+    el.style.display = el.dataset.step === current ? "flex" : "none"
+  })
+  renderOnboardingIndicator()
+  const backBtn = onboardingEl("ob-back-btn")
+  const nextBtn = onboardingEl("ob-next-btn")
+  if (backBtn) backBtn.disabled = onboardingStepIndex === 0
+  if (nextBtn) {
+    nextBtn.textContent = current === "finish" ? "Save & Finish" : "Next"
+  }
+}
+
+function prefillOnboardingFromState() {
+  const fields = {
+    "ob-client-id": state.megaData.WOW_CLIENT_ID || "",
+    "ob-client-secret": state.megaData.WOW_CLIENT_SECRET || "",
+    "ob-telegram-token": state.megaData.TELEGRAM_BOT_TOKEN || "",
+    "ob-telegram-chat-id": state.megaData.TELEGRAM_CHAT_ID || "",
+    "ob-region": state.megaData.WOW_REGION || "NA",
+  }
+  for (const [id, value] of Object.entries(fields)) {
+    const el = onboardingEl(id)
+    if (el) el.value = value
+  }
+  setOnboardingStatus("blizzard", "", "")
+  setOnboardingStatus("telegram", "", "")
+}
+
+function openOnboarding() {
+  const overlay = onboardingEl("onboarding-overlay")
+  if (!overlay) return
+  prefillOnboardingFromState()
+  showOnboardingStep(0)
+  overlay.style.display = "flex"
+}
+
+function closeOnboarding() {
+  const overlay = onboardingEl("onboarding-overlay")
+  if (overlay) overlay.style.display = "none"
+  try {
+    localStorage.setItem(ONBOARDING_DISMISSED_KEY, "1")
+  } catch {
+    // ignore quota / private mode
+  }
+}
+
+function shouldAutoLaunchOnboarding() {
+  try {
+    if (localStorage.getItem(ONBOARDING_DISMISSED_KEY)) return false
+  } catch {
+    // ignore, fall through and offer the wizard anyway
+  }
+  return !String(state.megaData.WOW_CLIENT_ID || "").trim()
+}
+
+async function onboardingValidateBlizzard() {
+  const clientId = (onboardingEl("ob-client-id").value || "").trim()
+  const clientSecret = (onboardingEl("ob-client-secret").value || "").trim()
+  if (!clientId || !clientSecret) {
+    setOnboardingStatus(
+      "blizzard",
+      "Enter both Client ID and Client Secret.",
+      "error"
+    )
+    return
+  }
+  setOnboardingStatus("blizzard", "Validating...", "pending")
+  const result = await window.aaa.validateBlizzardCredentials(
+    clientId,
+    clientSecret
+  )
+  if (result.valid) {
+    setOnboardingStatus(
+      "blizzard",
+      "Blizzard credentials are valid!",
+      "success"
+    )
+  } else {
+    setOnboardingStatus(
+      "blizzard",
+      result.error || "Blizzard rejected these credentials.",
+      "error"
+    )
+  }
+}
+
+async function onboardingDetectChatId() {
+  const botToken = (onboardingEl("ob-telegram-token").value || "").trim()
+  if (!botToken) {
+    setOnboardingStatus("telegram", "Enter your bot token first.", "error")
+    return
+  }
+  setOnboardingStatus("telegram", "Looking up your chat ID...", "pending")
+  const result = await window.aaa.detectTelegramChatId(botToken)
+  if (result.chatId) {
+    onboardingEl("ob-telegram-chat-id").value = result.chatId
+    setOnboardingStatus(
+      "telegram",
+      `Found chat ID: ${result.chatId}`,
+      "success"
+    )
+  } else if (result.error) {
+    setOnboardingStatus("telegram", result.error, "error")
+  } else {
+    setOnboardingStatus(
+      "telegram",
+      "No messages found yet. Send your bot a message in Telegram, then click Detect again.",
+      "error"
+    )
+  }
+}
+
+async function onboardingTestTelegram() {
+  const botToken = (onboardingEl("ob-telegram-token").value || "").trim()
+  const chatId = (onboardingEl("ob-telegram-chat-id").value || "").trim()
+  if (!botToken || !chatId) {
+    setOnboardingStatus(
+      "telegram",
+      "Enter your bot token and chat ID first.",
+      "error"
+    )
+    return
+  }
+  setOnboardingStatus("telegram", "Sending test message...", "pending")
+  const result = await window.aaa.sendTelegramTest(botToken, chatId)
+  if (result.success) {
+    setOnboardingStatus(
+      "telegram",
+      "Test message sent, check Telegram!",
+      "success"
+    )
+  } else {
+    setOnboardingStatus(
+      "telegram",
+      result.error || "Failed to send test message.",
+      "error"
+    )
+  }
+}
+
+async function finishOnboarding() {
+  const clientId = (onboardingEl("ob-client-id").value || "").trim()
+  const clientSecret = (onboardingEl("ob-client-secret").value || "").trim()
+  const telegramToken = (onboardingEl("ob-telegram-token").value || "").trim()
+  const telegramChatId = (
+    onboardingEl("ob-telegram-chat-id").value || ""
+  ).trim()
+  const region = onboardingEl("ob-region").value
+  const itemId = (onboardingEl("ob-item-id").value || "").trim()
+  const itemPrice = (onboardingEl("ob-item-price").value || "").trim()
+
+  if (megaForm.WOW_CLIENT_ID) megaForm.WOW_CLIENT_ID.value = clientId
+  if (megaForm.WOW_CLIENT_SECRET)
+    megaForm.WOW_CLIENT_SECRET.value = clientSecret
+  if (megaForm.TELEGRAM_BOT_TOKEN)
+    megaForm.TELEGRAM_BOT_TOKEN.value = telegramToken
+  if (megaForm.TELEGRAM_CHAT_ID)
+    megaForm.TELEGRAM_CHAT_ID.value = telegramChatId
+  if (megaForm.WOW_REGION) megaForm.WOW_REGION.value = region
+  if (megaForm.TELEGRAM_ALERTS_ENABLED) {
+    megaForm.TELEGRAM_ALERTS_ENABLED.checked = Boolean(
+      telegramToken && telegramChatId
+    )
+  }
+
+  // The wizard validates Blizzard/Telegram itself via the Validate/Send Test
+  // buttons; skip the full settings-form gate (which also requires an
+  // unrelated Auction Assassin support token) so "Save & Finish" isn't
+  // blocked by something the wizard never asked about.
+  const saved = await saveMegaData(true)
+  if (saved === false) {
+    showToast("Could not save settings.", "error")
+    return
+  }
+
+  if (itemId && itemPrice) {
+    const updated = { ...state.desiredItems, [itemId]: Number(itemPrice) }
+    state.desiredItems = await window.aaa.saveItems(updated)
+    renderItemList()
+  }
+
+  closeOnboarding()
+  showToast("Setup complete!", "success")
+}
+
+function setupOnboarding() {
+  onboardingEl("open-onboarding-btn")?.addEventListener("click", openOnboarding)
+  onboardingEl("onboarding-close-btn")?.addEventListener(
+    "click",
+    closeOnboarding
+  )
+  onboardingEl("ob-validate-blizzard-btn")?.addEventListener(
+    "click",
+    onboardingValidateBlizzard
+  )
+  onboardingEl("ob-detect-chat-id-btn")?.addEventListener(
+    "click",
+    onboardingDetectChatId
+  )
+  onboardingEl("ob-test-telegram-btn")?.addEventListener(
+    "click",
+    onboardingTestTelegram
+  )
+  onboardingEl("ob-back-btn")?.addEventListener("click", () => {
+    showOnboardingStep(onboardingStepIndex - 1)
+  })
+  onboardingEl("ob-next-btn")?.addEventListener("click", async () => {
+    const current = ONBOARDING_STEPS[onboardingStepIndex]
+    if (current === "finish") {
+      await finishOnboarding()
+      return
+    }
+    showOnboardingStep(onboardingStepIndex + 1)
+  })
+
+  if (shouldAutoLaunchOnboarding()) {
+    openOnboarding()
+  }
+}
+
 window.addEventListener("DOMContentLoaded", async () => {
   refreshAlertsViewToggleButtons()
   refreshAlertsSearchUi()
@@ -4967,6 +5337,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   updateNavigationButtons()
   checkForUpdates()
   setupSensitiveFieldToggles()
+  setupChannelTestButtons()
+  setupOnboarding()
   setupExtraAlertsDropdown()
   setupExcludeBreedsDropdown()
 })
