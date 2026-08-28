@@ -5,6 +5,7 @@ const path = require("path")
 const fs = require("fs")
 const https = require("https")
 const { fetch } = require("undici")
+const { importTsmItems } = require("./tsm-import")
 
 // Get current app version
 const CURRENT_VERSION = require("../package.json").version
@@ -133,6 +134,37 @@ let alertsProcess = null
 let mainWindow = null
 let logFileStream = null
 
+function formatLogTimestamp(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(
+    date.getSeconds()
+  )}`
+}
+
+function timestampLogMessage(message) {
+  const timestamp = formatLogTimestamp()
+  const lines = String(message ?? "")
+    .replace(/\r/g, "")
+    .split("\n")
+  const formatted = lines
+    .filter((line) => line.length > 0)
+    .map((line) => `[${timestamp}] ${line}`)
+    .join("\n")
+  return formatted ? `${formatted}\n` : ""
+}
+
+function emitLogMessage(message) {
+  const formatted = timestampLogMessage(message)
+  if (!formatted) return ""
+  BrowserWindow.getAllWindows().forEach((win) =>
+    win.webContents.send("mega-log", formatted)
+  )
+  if (logFileStream) logFileStream.write(formatted)
+  return formatted
+}
+
 function readJson(filePath, fallback) {
   try {
     const raw = fs.readFileSync(filePath, "utf8")
@@ -222,7 +254,6 @@ function ensureDataFiles() {
       TELEGRAM_CHAT_ID: "",
       WOW_CLIENT_ID: "",
       WOW_CLIENT_SECRET: "",
-      AUTHENTICATION_TOKEN: "",
       WOW_REGION: "EU",
       EXTRA_ALERTS: "[]",
       SHOW_BID_PRICES: false,
@@ -245,6 +276,7 @@ function ensureDataFiles() {
       ALERT_SOUND_VOLUME: 70,
       ALERT_SOUND_FILE: "",
       MAX_IN_APP_ALERTS: 120,
+      MAX_TELEGRAM_MESSAGES_PER_30_SECONDS: 20,
     },
     [FILES.desiredItems]: {},
     [FILES.ilvlList]: [],
@@ -286,6 +318,7 @@ function normalizeMegaData(input) {
     "SCAN_TIME_MAX",
     "TOKEN_PRICE",
     "MAX_IN_APP_ALERTS",
+    "MAX_TELEGRAM_MESSAGES_PER_30_SECONDS",
     "ALERT_SOUND_VOLUME",
   ])
 
@@ -297,6 +330,7 @@ function normalizeMegaData(input) {
     ALERT_SOUND_VOLUME: 70,
     ALERT_SOUND_FILE: "",
     MAX_IN_APP_ALERTS: 120,
+    MAX_TELEGRAM_MESSAGES_PER_30_SECONDS: 20,
     ...(input || {}),
   }
   for (const key of Object.keys(output)) {
@@ -504,12 +538,7 @@ function setupIpc() {
 
   // Helper function to send log messages to renderer
   const sendToLogPanel = (message) => {
-    BrowserWindow.getAllWindows().forEach((win) =>
-      win.webContents.send("mega-log", message)
-    )
-    if (logFileStream) {
-      logFileStream.write(message)
-    }
+    emitLogMessage(message)
   }
 
   /**
@@ -590,6 +619,10 @@ function setupIpc() {
     return normalized
   })
 
+  ipcMain.handle("import-tsm-items", (_event, exportString) => {
+    return importTsmItems(exportString)
+  })
+
   ipcMain.handle("save-ilvl", (_event, payload) => {
     const normalized = normalizeIlvlRules(payload || [])
     const logMsg = `[SAVE] Saving desired_ilvl_list.json to: ${FILES.ilvlList}\n`
@@ -626,7 +659,6 @@ function setupIpc() {
         TELEGRAM_CHAT_ID: "",
         WOW_CLIENT_ID: "",
         WOW_CLIENT_SECRET: "",
-        AUTHENTICATION_TOKEN: "",
         WOW_REGION: "EU",
         EXTRA_ALERTS: "[]",
         SHOW_BID_PRICES: false,
@@ -649,6 +681,7 @@ function setupIpc() {
         ALERT_SOUND_VOLUME: 70,
         ALERT_SOUND_FILE: "",
         MAX_IN_APP_ALERTS: 120,
+        MAX_TELEGRAM_MESSAGES_PER_30_SECONDS: 20,
       }
     )
     const normalized = normalizeMegaData(defaultData)
@@ -956,21 +989,14 @@ function setupIpc() {
     }
   })
 
-  ipcMain.handle("run-mega", () => {
+  const launchMega = (debugRun = false) => {
     if (alertsProcess) {
       return { alreadyRunning: true }
     }
 
     // Set up log callback to send to renderer and write to file
     const sendLog = (line) => {
-      // Write to log file
-      if (logFileStream) {
-        logFileStream.write(line)
-      }
-      // Send to renderer for UI display
-      BrowserWindow.getAllWindows().forEach((win) =>
-        win.webContents.send("mega-log", line)
-      )
+      emitLogMessage(line)
     }
 
     const sendExit = (code) => {
@@ -1012,13 +1038,20 @@ function setupIpc() {
       }
 
       // Run in background (don't await - it runs continuously)
-      megaAlerts.main().catch((err) => {
-        sendLog(`Error in mega alerts: ${err.message || err}`)
-        if (err.stack) {
-          sendLog(err.stack)
-        }
-        sendExit(1)
-      })
+      megaAlerts
+        .main({ debug: debugRun })
+        .then(() => {
+          // A debug scan completes after one pass. Clear the UI state instead
+          // of leaving it incorrectly marked as a continuously running scan.
+          if (debugRun) sendExit(0)
+        })
+        .catch((err) => {
+          sendLog(`Error in mega alerts: ${err.message || err}`)
+          if (err.stack) {
+            sendLog(err.stack)
+          }
+          sendExit(1)
+        })
 
       alertsProcess = true // Mark as running
       return { started: true }
@@ -1031,7 +1064,10 @@ function setupIpc() {
       sendExit(1)
       return { error: err.message || String(err) }
     }
-  })
+  }
+
+  ipcMain.handle("run-mega", () => launchMega(false))
+  ipcMain.handle("run-debug-scan", () => launchMega(true))
 
   ipcMain.handle("stop-mega", async () => {
     if (alertsProcess) {
@@ -1139,15 +1175,28 @@ function setupIpc() {
 
   ipcMain.handle("send-telegram-test", async (_event, { botToken, chatId }) => {
     try {
-      const megaAlertsPath = path.join(__dirname, "mega-alerts.js")
-      const megaAlerts = require(megaAlertsPath)
-      const ok = await megaAlerts.sendTelegramMessage(
-        botToken,
-        chatId,
-        "Azeroth Auction Assassin: Telegram alerts are working!",
-        true
+      const response = await fetch(
+        `https://api.telegram.org/bot${botToken}/sendMessage`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: String(chatId).trim(),
+            text: "Azeroth Auction Assassin: Telegram alerts are working!",
+            disable_web_page_preview: true,
+          }),
+        }
       )
-      return { success: ok === true }
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || !result.ok) {
+        return {
+          success: false,
+          error:
+            result.description ||
+            `Telegram rejected the test message (${response.status}).`,
+        }
+      }
+      return { success: true }
     } catch (err) {
       return { success: false, error: err.message || String(err) }
     }
@@ -1428,14 +1477,8 @@ app.whenReady().then(async () => {
 
   // Send startup messages to log panel after window is created
   setTimeout(() => {
-    BrowserWindow.getAllWindows().forEach((win) => {
-      win.webContents.send("mega-log", startupMsg1)
-      win.webContents.send("mega-log", startupMsg2)
-    })
-    if (logFileStream) {
-      logFileStream.write(startupMsg1)
-      logFileStream.write(startupMsg2)
-    }
+    emitLogMessage(startupMsg1)
+    emitLogMessage(startupMsg2)
   }, 500) // Small delay to ensure window is ready
 
   // Create window and set up IPC after files are ready

@@ -338,6 +338,16 @@ button.ghost:hover:not(:disabled) {
   color: var(--muted);
 }
 
+.logs-page-head {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.logs-page-head > div {
+  display: grid;
+  gap: 4px;
+}
+
 .card h2 {
   margin: 0 0 4px 0;
   font-size: 18px;

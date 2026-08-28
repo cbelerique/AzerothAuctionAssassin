@@ -7,6 +7,8 @@ function escapeHtml(text) {
 
 const DEFAULT_MAX_IN_APP_ALERTS = 120
 const MAX_IN_APP_ALERTS_HARD_CAP = 5000
+const DEFAULT_MAX_TELEGRAM_MESSAGES_PER_30_SECONDS = 20
+const MAX_TELEGRAM_MESSAGES_PER_30_SECONDS_HARD_CAP = 1000
 const DEFAULT_ALERT_SOUND_VOLUME = 70
 const BUILTIN_ALERT_SOUND_GAIN_MULTIPLIER = 2
 const ALERTS_VIEW_STORAGE_KEY = "aaa-alerts-view-mode"
@@ -1838,9 +1840,11 @@ const itemList = getElement("item-list")
 const ilvlTable = getElement("ilvl-table")
 const petIlvlTable = getElement("pet-ilvl-table")
 const logPanel = getElement("log-panel")
+const clearLogScreenBtn = getElement("clear-log-screen-btn")
 const processState = getElement("process-state")
 const saveSettingsBtn = getElement("save-settings-btn")
 const reloadBtn = getElement("reload-btn")
+const debugScanBtn = getElement("debug-scan-btn")
 const startBtn = getElement("start-btn")
 const stopBtn = getElement("stop-btn")
 const backBtn = getElement("back-btn")
@@ -1894,6 +1898,7 @@ const copyConfigBtn = getElement("copy-config-btn")
 const pasteItemsBtn = getElement("paste-items-btn")
 const copyItemsBtn = getElement("copy-items-btn")
 const pastePBSItemsBtn = getElement("paste-pbs-items-btn")
+const pasteTSMItemsBtn = getElement("paste-tsm-items-btn")
 const copyPBSItemsBtn = getElement("copy-pbs-items-btn")
 const pasteIlvlBtn = getElement("paste-ilvl-btn")
 const copyIlvlBtn = getElement("copy-ilvl-btn")
@@ -2055,6 +2060,7 @@ function setRunning(running) {
     ? "rgba(74,210,149,0.18)"
     : "rgba(128,255,234,0.1)"
   startBtn.disabled = running
+  if (debugScanBtn) debugScanBtn.disabled = running
   stopBtn.disabled = !running
 }
 
@@ -2581,6 +2587,32 @@ async function handleCopyPBSItems(btn) {
   flashButton(btn, "Copied!")
 }
 
+async function handlePasteTSMItems(btn) {
+  showPasteModal(
+    "Import TSM group",
+    "Paste a TradeSkillMaster group export string here",
+    async (text) => {
+      try {
+        const importedItems = await window.aaa.importTsmItems(text)
+        const importedCount = Object.keys(importedItems).length
+        state.desiredItems = await window.aaa.saveItems({
+          ...state.desiredItems,
+          ...importedItems,
+        })
+        await loadState()
+        appendLog(
+          `Imported ${importedCount} TSM item IDs with max prices set to 0\n`
+        )
+        flashButton(btn, `Imported ${importedCount}!`)
+      } catch (error) {
+        const message = `TSM import error: ${error.message || error}`
+        appendLog(`${message}\n`)
+        showToast(message, "error", 5000)
+      }
+    }
+  )
+}
+
 async function handlePastePBSIlvl(btn) {
   showPasteModal(
     "Import PBS ilvl string",
@@ -2749,6 +2781,13 @@ function renderMegaForm(data) {
         el.value = String(
           v === undefined || v === null || v === ""
             ? DEFAULT_MAX_IN_APP_ALERTS
+            : v
+        )
+      } else if (el.name === "MAX_TELEGRAM_MESSAGES_PER_30_SECONDS") {
+        const v = data[el.name]
+        el.value = String(
+          v === undefined || v === null || v === ""
+            ? DEFAULT_MAX_TELEGRAM_MESSAGES_PER_30_SECONDS
             : v
         )
       } else if (el.name === "ALERT_SOUND_VOLUME") {
@@ -3299,12 +3338,29 @@ function renderPetIlvlRules() {
   })
 }
 
-function appendLog(line) {
-  logPanel.textContent += line
+function formatLocalLogMessage(message) {
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, "0")
+  const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(
+    now.getDate()
+  )} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+  const lines = String(message ?? "").replace(/\r/g, "").split("\n")
+  const formatted = lines
+    .filter((entry) => entry.length > 0)
+    .map((entry) => `[${timestamp}] ${entry}`)
+    .join("\n")
+  return formatted ? `${formatted}\n` : ""
+}
+
+function appendLog(line, { alreadyTimestamped = false, persist = true } = {}) {
+  const formatted = alreadyTimestamped
+    ? String(line)
+    : formatLocalLogMessage(line)
+  if (!formatted) return
+  logPanel.textContent += formatted
   logPanel.scrollTop = logPanel.scrollHeight
-  // Also write to log file
-  if (window.aaa?.writeLog) {
-    window.aaa.writeLog(line).catch(() => {
+  if (persist && window.aaa?.writeLog) {
+    window.aaa.writeLog(formatted).catch(() => {
       // Silently fail if log file isn't available
     })
   }
@@ -3660,76 +3716,6 @@ async function handlePetSearch() {
   renderPetSearchResults(matches)
 }
 
-/**
- * Validate authentication token by calling the checkmegatoken API
- * @param {string} token - The authentication token to validate
- * @returns {Promise<{valid: boolean, error?: string}>}
- */
-async function validateToken(token) {
-  if (!token || !token.trim()) {
-    return {
-      valid: false,
-      error: "Please provide a valid Auction Assassin token to save data!",
-    }
-  }
-
-  try {
-    const response = await fetchWithTimeout(
-      "https://api.saddlebagexchange.com/api/wow/checkmegatoken",
-      {
-        method: "POST",
-        headers: saddlebagFetchHeaders({
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        }),
-        body: JSON.stringify({
-          discord_consent: WOW_DISCORD_CONSENT,
-          token: token.trim(),
-        }),
-      },
-      30000
-    )
-
-    if (!response.ok) {
-      return {
-        valid: false,
-        error: `Could not reach server, status code: ${response.status}`,
-      }
-    }
-
-    const responseData = await response.json()
-
-    if (!responseData || Object.keys(responseData).length === 0) {
-      return {
-        valid: false,
-        error: "Please provide a valid Auction Assassin token to save data!",
-      }
-    }
-
-    if (!("succeeded" in responseData)) {
-      return {
-        valid: false,
-        error: "Please provide a valid Auction Assassin token to save data!",
-      }
-    }
-
-    if (!responseData.succeeded) {
-      return {
-        valid: false,
-        error:
-          "Your Auction Assassin token is incorrect or expired!\n\nYou must run the bot command once every 14 days to get a new token.",
-      }
-    }
-
-    return { valid: true }
-  } catch (err) {
-    return {
-      valid: false,
-      error: `Request error: ${err.message || String(err)}`,
-    }
-  }
-}
-
 async function saveMegaData(skipValidation = false) {
   const data = readMegaForm()
 
@@ -3869,6 +3855,11 @@ async function saveMegaData(skipValidation = false) {
         field: megaForm.MAX_IN_APP_ALERTS,
         label: "Max in-app alerts",
       },
+      MAX_TELEGRAM_MESSAGES_PER_30_SECONDS: {
+        value: data.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS,
+        field: megaForm.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS,
+        label: "Max Telegram messages per 30 seconds",
+      },
       ALERT_SOUND_VOLUME: {
         value: data.ALERT_SOUND_VOLUME,
         field: megaForm.ALERT_SOUND_VOLUME,
@@ -3914,19 +3905,23 @@ async function saveMegaData(skipValidation = false) {
       return false
     }
 
+    const maxTelegram = Number(data.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS)
+    if (
+      maxTelegram < 1 ||
+      maxTelegram > MAX_TELEGRAM_MESSAGES_PER_30_SECONDS_HARD_CAP
+    ) {
+      showToast(
+        `Max Telegram messages per 30 seconds must be an integer from 1 to ${MAX_TELEGRAM_MESSAGES_PER_30_SECONDS_HARD_CAP}.`,
+        "error"
+      )
+      megaForm.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS?.focus()
+      return false
+    }
+
     const soundVolume = Number(data.ALERT_SOUND_VOLUME)
     if (soundVolume < 1 || soundVolume > 100) {
       showToast("Alert sound volume must be an integer from 1 to 100.", "error")
       megaForm.ALERT_SOUND_VOLUME?.focus()
-      return false
-    }
-
-    // Validate authentication token
-    const token = data.AUTHENTICATION_TOKEN || ""
-    const tokenValidation = await validateToken(token)
-    if (!tokenValidation.valid) {
-      showToast(tokenValidation.error || "Invalid token", "error")
-      megaForm.AUTHENTICATION_TOKEN.focus()
       return false
     }
   }
@@ -4522,36 +4517,56 @@ window.addEventListener("popstate", updateNavigationButtons)
 // Initialize navigation buttons on startup
 updateNavigationButtons()
 
-startBtn.addEventListener("click", async () => {
-  // Validate and save before starting
-  const saved = await saveMegaData()
-  if (!saved) {
-    return // Validation failed, don't start
-  }
-
-  // Check if realm list is empty and reset it if needed
+async function ensureRealmListForRun() {
   const region = state.megaData?.WOW_REGION || "EU"
   const realms = state.realmLists[region] || {}
-  const realmCount = Object.keys(realms).length
+  if (Object.keys(realms).length > 0) return true
 
-  if (realmCount === 0) {
-    // Realm list is empty, reset it to default before starting
-    if (!window.REALM_DATA) {
-      console.error("Realm data not loaded")
-      return
-    }
-    const defaultList = window.REALM_DATA.getRealmListByRegion(region)
-    if (!defaultList) {
-      console.error(`No default list for region: ${region}`)
-      return
-    }
-    state.realmLists[region] = { ...defaultList }
-    await saveRealmList(region)
-    renderRealmList()
+  if (!window.REALM_DATA) {
+    showToast("Realm data is not available yet. Please try again.", "error")
+    return false
   }
+  const defaultList = window.REALM_DATA.getRealmListByRegion(region)
+  if (!defaultList) {
+    showToast(`No default realm list is available for ${region}.`, "error")
+    return false
+  }
+  state.realmLists[region] = { ...defaultList }
+  await saveRealmList(region)
+  renderRealmList()
+  return true
+}
 
-  await window.aaa.runMega()
+async function launchAlertRun(run) {
+  const saved = await saveMegaData()
+  if (!saved) return false
+  if (!(await ensureRealmListForRun())) return false
+
+  const result = await run()
+  if (result?.alreadyRunning) {
+    showToast("A scan is already running.", "error")
+    return false
+  }
+  if (result?.error) {
+    showToast(`Could not start scan: ${result.error}`, "error")
+    return false
+  }
   setRunning(true)
+  return true
+}
+
+startBtn.addEventListener("click", async () => {
+  await launchAlertRun(() => window.aaa.runMega())
+})
+
+debugScanBtn?.addEventListener("click", async () => {
+  const started = await launchAlertRun(() => window.aaa.runDebugScan())
+  if (started) {
+    showToast(
+      "Debug scan started. It will stop automatically after one pass.",
+      "success"
+    )
+  }
 })
 
 stopBtn.addEventListener("click", async () => {
@@ -4777,6 +4792,9 @@ copyItemsBtn?.addEventListener("click", () =>
 pastePBSItemsBtn?.addEventListener("click", () =>
   handlePastePBSItems(pastePBSItemsBtn)
 )
+pasteTSMItemsBtn?.addEventListener("click", () =>
+  handlePasteTSMItems(pasteTSMItemsBtn)
+)
 copyPBSItemsBtn?.addEventListener("click", () =>
   handleCopyPBSItems(copyPBSItemsBtn)
 )
@@ -4891,7 +4909,14 @@ copyPBSPetIlvlBtn?.addEventListener("click", () =>
   handleCopyPBSPetIlvl(copyPBSPetIlvlBtn)
 )
 
-window.aaa.onMegaLog((line) => appendLog(line))
+clearLogScreenBtn?.addEventListener("click", () => {
+  logPanel.textContent = ""
+  showToast("Log screen cleared. The local log file was preserved.", "success")
+})
+
+window.aaa.onMegaLog((line) =>
+  appendLog(line, { alreadyTimestamped: true, persist: false })
+)
 window.aaa.onMegaAlertEmbed((embed) => {
   if (embed && typeof embed === "object") {
     if (Boolean(state.megaData?.IN_APP_ALERTS_ENABLED)) {
@@ -5274,10 +5299,8 @@ async function finishOnboarding() {
     )
   }
 
-  // The wizard validates Blizzard/Telegram itself via the Validate/Send Test
-  // buttons; skip the full settings-form gate (which also requires an
-  // unrelated Auction Assassin support token) so "Save & Finish" isn't
-  // blocked by something the wizard never asked about.
+  // The wizard validates Blizzard and Telegram itself via the Validate and
+  // Send Test buttons, then saves the verified values directly.
   const saved = await saveMegaData(true)
   if (saved === false) {
     showToast("Could not save settings.", "error")

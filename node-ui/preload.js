@@ -4,11 +4,13 @@ contextBridge.exposeInMainWorld("aaa", {
   loadState: () => ipcRenderer.invoke("load-state"),
   saveMegaData: (data) => ipcRenderer.invoke("save-mega-data", data),
   saveItems: (data) => ipcRenderer.invoke("save-items", data),
+  importTsmItems: (data) => ipcRenderer.invoke("import-tsm-items", data),
   saveIlvl: (data) => ipcRenderer.invoke("save-ilvl", data),
   savePetIlvl: (data) => ipcRenderer.invoke("save-pet-ilvl", data),
   importJson: (target) => ipcRenderer.invoke("import-json", { target }),
   exportJson: (target) => ipcRenderer.invoke("export-json", { target }),
   runMega: () => ipcRenderer.invoke("run-mega"),
+  runDebugScan: () => ipcRenderer.invoke("run-debug-scan"),
   stopMega: () => ipcRenderer.invoke("stop-mega"),
   onMegaLog: (callback) => {
     const handler = (_event, line) => callback(line)

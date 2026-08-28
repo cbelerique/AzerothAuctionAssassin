@@ -57,6 +57,13 @@
           <div class="status-pill" id="process-state">Not running</div>
           <button class="ghost" id="reload-btn">Reload from disk</button>
           <button class="primary" id="save-settings-btn">Save settings</button>
+          <button
+            class="ghost"
+            id="debug-scan-btn"
+            title="Run one scan now using your saved settings, then stop automatically."
+          >
+            Run Debug Scan
+          </button>
           <button class="success" id="start-btn">Start Alerts</button>
           <button class="danger" id="stop-btn" disabled>Stop</button>
         </div>
@@ -378,27 +385,6 @@
               </div>
             </label>
             <label
-              title="Go to the Saddlebag Exchange Discord and generate a token with the bot command: /wow auctionassassintoken"
-            >
-              Auction Assassin Token
-              <div class="sensitive-input-wrapper">
-                <input
-                  name="AUTHENTICATION_TOKEN"
-                  type="password"
-                  autocomplete="off"
-                  class="sensitive-input"
-                />
-                <button
-                  type="button"
-                  class="ghost show-sensitive-btn"
-                  data-field="AUTHENTICATION_TOKEN"
-                  title="Show value"
-                >
-                  Show
-                </button>
-              </div>
-            </label>
-            <label
               title="Pick your region, currently supporting: EU, NA, EU-Classic, NA-Classic, EU-SoD-Classic and NA-SoD-Classic."
             >
               Region
@@ -481,6 +467,18 @@
                 type="number"
                 min="1"
                 max="5000"
+                step="1"
+              />
+            </label>
+            <label
+              title="Maximum Telegram API messages allowed in any rolling 30-second period. Long alerts split into multiple Telegram messages count once per chunk. Telegram resumes automatically as the window clears. This does not limit in-app alerts. 1–1000."
+            >
+              Max Telegram messages per 30 seconds
+              <input
+                name="MAX_TELEGRAM_MESSAGES_PER_30_SECONDS"
+                type="number"
+                min="1"
+                max="1000"
                 step="1"
               />
             </label>
@@ -680,6 +678,14 @@
                   title="Import your Point Blank Sniper text files"
                 >
                   Import PBS
+                </button>
+                <button
+                  type="button"
+                  class="ghost"
+                  id="paste-tsm-items-btn"
+                  title="Import item IDs from a TradeSkillMaster group export with prices set to 0"
+                >
+                  Import TSM
                 </button>
                 <button type="button" class="ghost" id="copy-pbs-items-btn">
                   Copy PBS to clipboard
@@ -1176,9 +1182,19 @@
         </section>
 
         <section class="card span-2 view" data-view="logs">
-          <div class="page-title">
-            <h2>Logs</h2>
-            <span class="muted">Output from alerts and system messages</span>
+          <div class="page-title logs-page-head">
+            <div>
+              <h2>Logs</h2>
+              <span class="muted">Output from alerts and system messages</span>
+            </div>
+            <button
+              type="button"
+              class="ghost"
+              id="clear-log-screen-btn"
+              title="Clear only the visible log screen. The local log file is not changed."
+            >
+              Clear log screen
+            </button>
           </div>
           <pre id="log-panel"></pre>
         </section>

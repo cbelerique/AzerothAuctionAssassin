@@ -433,6 +433,7 @@ async function sendDiscordMessage(webhook, message, postToDiscord = true) {
 
 const TELEGRAM_MESSAGE_TIMEOUT_MS = 5000
 const TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+const TELEGRAM_RATE_LIMIT_WINDOW_MS = 30000
 
 /**
  * Split text into <= max_length chunks on line boundaries so HTML tags
@@ -518,7 +519,13 @@ async function fetchTelegram(botToken, chatId, text) {
   }
 }
 
-async function sendTelegramText(botToken, chatId, text, postToTelegram) {
+async function sendTelegramText(
+  botToken,
+  chatId,
+  text,
+  postToTelegram,
+  reserveMessage = null
+) {
   if (!postToTelegram) return false
   try {
     const token = botToken && String(botToken).trim()
@@ -530,6 +537,7 @@ async function sendTelegramText(botToken, chatId, text, postToTelegram) {
       return false
     }
     for (const chunk of chunkTelegramMessage(text)) {
+      if (reserveMessage && !reserveMessage()) return false
       const response = await fetchTelegram(token, chat, chunk)
       if (!response) return false
       if (!response.ok) {
@@ -551,20 +559,39 @@ async function sendTelegramText(botToken, chatId, text, postToTelegram) {
 /**
  * Send a Discord-style embed as a Telegram message
  */
-async function sendTelegramEmbed(botToken, chatId, embed, postToTelegram) {
+async function sendTelegramEmbed(
+  botToken,
+  chatId,
+  embed,
+  postToTelegram,
+  reserveMessage = null
+) {
   return sendTelegramText(
     botToken,
     chatId,
     formatEmbedForTelegram(embed),
-    postToTelegram
+    postToTelegram,
+    reserveMessage
   )
 }
 
 /**
  * Send a plain text Telegram message
  */
-async function sendTelegramMessage(botToken, chatId, message, postToTelegram) {
-  return sendTelegramText(botToken, chatId, escapeHtml(message), postToTelegram)
+async function sendTelegramMessage(
+  botToken,
+  chatId,
+  message,
+  postToTelegram,
+  reserveMessage = null
+) {
+  return sendTelegramText(
+    botToken,
+    chatId,
+    escapeHtml(message),
+    postToTelegram,
+    reserveMessage
+  )
 }
 
 /**
@@ -588,6 +615,15 @@ class MegaData {
     this.TELEGRAM_ALERTS_ENABLED = Boolean(
       this.cfg.TELEGRAM_ALERTS_ENABLED ?? false
     )
+    this.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS = Math.min(
+      1000,
+      Math.max(
+        1,
+        this.normalizeInt(this.cfg.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS, 20)
+      )
+    )
+    this.telegramMessageTimestamps = []
+    this.telegramLimitLogged = false
 
     // Set optional configuration variables with defaults
     this.THREADS = Math.max(1, this.normalizeInt(this.cfg.MEGA_THREADS, 48)) // Default to 48 threads, min 1
@@ -983,7 +1019,8 @@ class MegaData {
       this.TELEGRAM_BOT_TOKEN,
       this.TELEGRAM_CHAT_ID,
       message,
-      this.TELEGRAM_ALERTS_ENABLED
+      this.TELEGRAM_ALERTS_ENABLED,
+      () => this.reserve_telegram_message()
     )
   }
 
@@ -995,8 +1032,40 @@ class MegaData {
       this.TELEGRAM_BOT_TOKEN,
       this.TELEGRAM_CHAT_ID,
       embed,
-      this.TELEGRAM_ALERTS_ENABLED
+      this.TELEGRAM_ALERTS_ENABLED,
+      () => this.reserve_telegram_message()
     )
+  }
+
+  /**
+   * Reserve one Telegram API message in a rolling 30-second window. The
+   * in-app and Discord notification paths do not use this rate limiter.
+   */
+  reserve_telegram_message() {
+    const now = Date.now()
+    const cutoff = now - TELEGRAM_RATE_LIMIT_WINDOW_MS
+    while (
+      this.telegramMessageTimestamps.length &&
+      this.telegramMessageTimestamps[0] <= cutoff
+    ) {
+      this.telegramMessageTimestamps.shift()
+    }
+
+    if (
+      this.telegramMessageTimestamps.length >=
+      this.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS
+    ) {
+      if (!this.telegramLimitLogged) {
+        logError(
+          `Telegram rate limit reached (${this.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS} messages per 30 seconds); Telegram messages are temporarily suppressed`
+        )
+        this.telegramLimitLogged = true
+      }
+      return false
+    }
+    this.telegramMessageTimestamps.push(now)
+    this.telegramLimitLogged = false
+    return true
   }
 
   /**
@@ -3081,7 +3150,7 @@ async function runAlerts(state, progress, runOnce = false) {
  * Main entry point
  * Initializes MegaData and starts alert processing
  */
-async function main() {
+async function main(options = {}) {
   // Reset stop flag at the start of each run to handle module caching
   STOP_REQUESTED = false
 
@@ -3095,17 +3164,15 @@ async function main() {
       state.desiredPetIlvlList.length
     }`
   )
-  if (state.DEBUG) {
+  const debugRun = options.debug === true || state.DEBUG
+  if (debugRun) {
     await sendDiscordMessage(
       state.WEBHOOK_URL,
       "DEBUG MODE: starting mega alerts to run once and then exit operations",
       state.DISCORD_ALERTS_ENABLED
     )
-    await sendTelegramMessage(
-      state.TELEGRAM_BOT_TOKEN,
-      state.TELEGRAM_CHAT_ID,
-      "DEBUG MODE: starting mega alerts to run once and then exit operations",
-      state.TELEGRAM_ALERTS_ENABLED
+    await state.send_telegram_message(
+      "DEBUG MODE: starting mega alerts to run once and then exit operations"
     )
     await runAlerts(state, () => {}, true)
   } else {
@@ -3116,13 +3183,10 @@ async function main() {
         "🟢All future messages will release seconds after the new data is available.🟢",
       state.DISCORD_ALERTS_ENABLED
     )
-    await sendTelegramMessage(
-      state.TELEGRAM_BOT_TOKEN,
-      state.TELEGRAM_CHAT_ID,
+    await state.send_telegram_message(
       "🟢Starting mega alerts and scan all AH data instantly.🟢\n" +
         "🟢These first few messages might be old.🟢\n" +
-        "🟢All future messages will release seconds after the new data is available.🟢",
-      state.TELEGRAM_ALERTS_ENABLED
+        "🟢All future messages will release seconds after the new data is available.🟢"
     )
     await delay(1000)
     await runAlerts(state, (msg) => log("[progress]", msg))
