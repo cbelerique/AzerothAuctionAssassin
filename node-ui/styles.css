@@ -2447,3 +2447,307 @@ fieldset.alerts-view-toggle > legend {
 .wow-money-input input {
   min-width: 0;
 }
+.view[data-view="market"] > .market-workspace-tabs,
+.view[data-view="market"]
+  > .market-workspace-panel:not([data-market-panel-content="scenarios"]) {
+  display: none !important;
+}
+
+.ah-workspace {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.ah-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: rgba(8, 17, 27, 0.55);
+}
+
+.ah-mode {
+  display: grid;
+  gap: 3px;
+  min-height: 58px;
+  align-content: center;
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
+}
+
+.ah-mode small {
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.78;
+}
+
+.ah-mode.active {
+  color: var(--text);
+  border-color: rgba(70, 194, 255, 0.5);
+  background: linear-gradient(
+    135deg,
+    rgba(37, 132, 205, 0.3),
+    rgba(40, 182, 148, 0.16)
+  );
+  box-shadow: 0 0 0 1px rgba(70, 194, 255, 0.08) inset;
+}
+
+.ah-main-layout {
+  display: grid;
+  grid-template-columns: minmax(270px, 330px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.ah-filter-panel,
+.ah-results-panel,
+.ah-list-manager {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: rgba(12, 24, 36, 0.66);
+}
+
+.ah-filter-panel {
+  padding: 14px;
+  position: sticky;
+  top: 12px;
+}
+
+.ah-panel-heading,
+.ah-results-toolbar,
+.ah-list-editor-head,
+.ah-list-filter-head,
+.ah-filter-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ah-panel-heading h3 {
+  margin: 0 0 3px;
+}
+
+.ah-filter-panel form,
+.ah-list-column,
+.ah-rule-column {
+  display: grid;
+  gap: 12px;
+}
+
+.ah-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ah-field-wide {
+  grid-column: 1 / -1;
+}
+
+.ah-advanced {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+}
+
+.ah-advanced summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.ah-list-filter {
+  min-width: 0;
+  margin: 0;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.ah-list-filter legend {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.ah-list-checkboxes {
+  display: grid;
+  gap: 7px;
+  max-height: 150px;
+  overflow: auto;
+  margin: 8px 0;
+}
+
+.ah-list-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.ah-list-choice input {
+  width: auto;
+}
+
+.ah-list-choice span {
+  flex: 1;
+}
+
+.ah-filter-footer label {
+  max-width: 110px;
+}
+
+.ah-results-panel {
+  overflow: hidden;
+}
+
+.ah-results-toolbar {
+  padding: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ah-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 42px;
+  align-items: center;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ah-filter-chip {
+  padding: 4px 8px;
+  border: 1px solid rgba(70, 194, 255, 0.25);
+  border-radius: 999px;
+  color: #bfe8ff;
+  background: rgba(37, 132, 205, 0.11);
+  font-size: 11px;
+}
+
+.ah-table-wrap {
+  max-height: 68vh;
+  border: 0;
+  border-radius: 0;
+}
+
+.ah-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #101d2a;
+  white-space: nowrap;
+}
+
+.ah-table td {
+  vertical-align: top;
+}
+
+.ah-price-range {
+  display: grid;
+  gap: 2px;
+  min-width: 130px;
+}
+
+.ah-list-manager {
+  padding: 16px;
+}
+
+.ah-list-manager-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.32fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.ah-inline-form,
+.ah-rule-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.ah-rule-form {
+  grid-template-columns: 130px minmax(200px, 1fr) 170px auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.ah-manager-lists,
+.ah-rules {
+  display: grid;
+  gap: 7px;
+  max-height: 440px;
+  overflow: auto;
+}
+
+.ah-manager-list,
+.ah-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ah-manager-list {
+  justify-content: space-between;
+  text-align: left;
+}
+
+.ah-manager-list.active {
+  border-color: var(--accent);
+  background: rgba(37, 132, 205, 0.14);
+}
+
+.ah-rule-row > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.ah-rule-search {
+  max-width: 340px;
+}
+
+button.compact {
+  min-height: 32px;
+  padding: 5px 9px;
+}
+
+@media (max-width: 980px) {
+  .ah-main-layout,
+  .ah-list-manager-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ah-filter-panel {
+    position: static;
+  }
+
+  .ah-rule-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .ah-mode-bar,
+  .ah-field-grid,
+  .ah-rule-form {
+    grid-template-columns: 1fr;
+  }
+}

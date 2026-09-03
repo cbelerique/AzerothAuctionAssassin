@@ -79,14 +79,18 @@
         </div>
         <div class="nav-row">
           <button class="nav-btn" data-view-target="alerts">Alerts</button>
-          <button class="nav-btn" data-view-target="vendoring">
+          <button class="nav-btn" data-view-target="vendoring" hidden>
             Vendoring
           </button>
-          <button class="nav-btn" data-view-target="market">Market Scan</button>
-          <button class="nav-btn" data-view-target="items">
+          <button class="nav-btn" data-view-target="market">
+            Auction House
+          </button>
+          <button class="nav-btn" data-view-target="items" hidden>
             Shopping List
           </button>
-          <button class="nav-btn" data-view-target="pet-ilvl">Pets</button>
+          <button class="nav-btn" data-view-target="pet-ilvl" hidden>
+            Pets
+          </button>
         </div>
       </div>
 
@@ -1448,10 +1452,10 @@
         <section class="card span-2 view" data-view="market">
           <div class="page-title market-page-head">
             <div>
-              <h2>Market Scan</h2>
+              <h2>Auction House</h2>
               <span class="muted"
-                >Compare current AAA auction snapshots with TSM market and
-                regional sales data</span
+                >One place to browse, filter, compare, shop, and find vendor
+                opportunities</span
               >
             </div>
             <a
@@ -1462,6 +1466,279 @@
               >TSM public data</a
             >
           </div>
+          <section class="ah-workspace" id="ah-workspace">
+            <div class="ah-mode-bar" role="group" aria-label="Auction logic">
+              <button type="button" class="ah-mode active" data-ah-mode="all">
+                Full Auction House
+                <small>Every current listing</small>
+              </button>
+              <button type="button" class="ah-mode" data-ah-mode="market">
+                Market Deals
+                <small>Profitable against TSM</small>
+              </button>
+              <button type="button" class="ah-mode" data-ah-mode="vendor">
+                Vendoring
+                <small>Sell directly to a vendor</small>
+              </button>
+            </div>
+
+            <div class="ah-main-layout">
+              <aside class="ah-filter-panel">
+                <div class="ah-panel-heading">
+                  <div>
+                    <h3>Filter auctions</h3>
+                    <small>Every active filter is combined.</small>
+                  </div>
+                  <button type="button" class="ghost compact" id="ah-reset">
+                    Reset
+                  </button>
+                </div>
+                <form id="ah-filter-form">
+                  <label class="ah-field-wide"
+                    >Item name or ID
+                    <input
+                      id="ah-query"
+                      type="search"
+                      placeholder="Search the entire AH"
+                    />
+                  </label>
+                  <div class="ah-field-grid">
+                    <label
+                      >Realm<select id="ah-realm">
+                        <option value="">All saved realms</option>
+                      </select></label
+                    >
+                    <label
+                      >Item type<select id="ah-class">
+                        <option value="">All item types</option>
+                      </select></label
+                    >
+                    <label
+                      >Subtype<select id="ah-subclass" disabled>
+                        <option value="">All subtypes</option>
+                      </select></label
+                    >
+                    <label
+                      >Minimum quantity<input
+                        id="ah-min-quantity"
+                        type="number"
+                        min="0"
+                        placeholder="Any"
+                    /></label>
+                    <label
+                      >Minimum buyout (gold)<input
+                        id="ah-min-buyout"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="No minimum"
+                    /></label>
+                    <label
+                      >Maximum buyout (gold)<input
+                        id="ah-max-buyout"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="No maximum"
+                    /></label>
+                  </div>
+                  <details class="ah-advanced">
+                    <summary>Market, profit, and item-level filters</summary>
+                    <div class="ah-field-grid">
+                      <label
+                        >Minimum discount %<input
+                          id="ah-min-discount"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.1"
+                          placeholder="Any"
+                      /></label>
+                      <label
+                        >Minimum market profit (gold)<input
+                          id="ah-min-profit"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Any"
+                      /></label>
+                      <label
+                        >Minimum TSM sale rate %<input
+                          id="ah-min-sale-rate"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.1"
+                          placeholder="Any"
+                      /></label>
+                      <label
+                        >Minimum vendor profit (gold)<input
+                          id="ah-min-vendor-profit"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Any"
+                      /></label>
+                      <label
+                        >Minimum item level<input
+                          id="ah-min-ilvl"
+                          type="number"
+                          min="0"
+                          placeholder="Any"
+                      /></label>
+                      <label
+                        >Maximum item level<input
+                          id="ah-max-ilvl"
+                          type="number"
+                          min="0"
+                          placeholder="Any"
+                      /></label>
+                    </div>
+                  </details>
+
+                  <fieldset class="ah-list-filter">
+                    <div class="ah-list-filter-head">
+                      <legend>Shopping lists</legend>
+                      <button
+                        type="button"
+                        class="market-inline-action"
+                        id="ah-manage-lists"
+                      >
+                        Manage lists
+                      </button>
+                    </div>
+                    <div id="ah-list-checkboxes" class="ah-list-checkboxes">
+                      <span class="muted tiny">Loading lists…</span>
+                    </div>
+                    <small>Select multiple lists to combine their items.</small>
+                  </fieldset>
+
+                  <div class="ah-filter-footer">
+                    <label
+                      >Results<select id="ah-limit">
+                        <option value="100">100</option>
+                        <option value="250">250</option>
+                        <option value="500" selected>500</option>
+                        <option value="1000">1,000</option>
+                        <option value="2500">2,500</option>
+                      </select></label
+                    >
+                    <button type="submit" class="primary" id="ah-apply">
+                      Apply filters
+                    </button>
+                  </div>
+                </form>
+              </aside>
+
+              <div class="ah-results-panel">
+                <div class="ah-results-toolbar">
+                  <div>
+                    <strong id="ah-result-title">Full Auction House</strong>
+                    <div id="ah-status" class="muted tiny">
+                      Loading your saved view…
+                    </div>
+                  </div>
+                  <button type="button" class="ghost" id="ah-refresh">
+                    Refresh results
+                  </button>
+                </div>
+                <div id="ah-active-filters" class="ah-filter-chips"></div>
+                <div class="realm-updates-table-wrap ah-table-wrap">
+                  <table class="realm-updates-table market-table ah-table">
+                    <thead id="ah-results-head"></thead>
+                    <tbody id="ah-results-body"></tbody>
+                  </table>
+                  <div class="realm-updates-empty" id="ah-results-empty">
+                    No auctions match every active filter.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <section class="ah-list-manager" id="ah-list-manager" hidden>
+              <div class="ah-panel-heading">
+                <div>
+                  <h3>Shopping list manager</h3>
+                  <small
+                    >Keep different buying goals separate, then combine any
+                    lists in the Auction House filters.</small
+                  >
+                </div>
+                <button type="button" class="ghost compact" id="ah-close-lists">
+                  Close
+                </button>
+              </div>
+              <div class="ah-list-manager-grid">
+                <div class="ah-list-column">
+                  <form id="ah-create-list-form" class="ah-inline-form">
+                    <label
+                      >New list name<input
+                        id="ah-new-list-name"
+                        required
+                        placeholder="Example: Cheap pets"
+                    /></label>
+                    <button type="submit" class="primary">Create list</button>
+                  </form>
+                  <div
+                    id="ah-manager-list-buttons"
+                    class="ah-manager-lists"
+                  ></div>
+                </div>
+                <div class="ah-rule-column">
+                  <div id="ah-list-editor-empty" class="realm-updates-empty">
+                    Choose a list to edit.
+                  </div>
+                  <div id="ah-list-editor" hidden>
+                    <div class="ah-list-editor-head">
+                      <label
+                        >List name<input id="ah-edit-list-name" required
+                      /></label>
+                      <button type="button" id="ah-rename-list">
+                        Save name
+                      </button>
+                      <button type="button" class="danger" id="ah-delete-list">
+                        Delete list
+                      </button>
+                    </div>
+                    <form id="ah-add-rule-form" class="ah-rule-form">
+                      <label
+                        >Type<select id="ah-rule-kind">
+                          <option value="item">Item</option>
+                          <option value="pet">Battle pet</option>
+                        </select></label
+                      >
+                      <label class="ah-field-wide"
+                        >Name or ID<input
+                          id="ah-rule-target"
+                          list="ah-rule-suggestions"
+                          required
+                          autocomplete="off"
+                          placeholder="Search by name or paste an ID"
+                        /><datalist id="ah-rule-suggestions"></datalist>
+                      </label>
+                      <label
+                        >Maximum price (gold)<input
+                          id="ah-rule-price"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          required
+                      /></label>
+                      <button type="submit" class="primary">Add to list</button>
+                    </form>
+                    <label class="ah-rule-search"
+                      >Find within this list<input
+                        id="ah-rule-search"
+                        type="search"
+                        placeholder="Name or ID"
+                    /></label>
+                    <div id="ah-rule-summary" class="muted tiny"></div>
+                    <div id="ah-rules" class="ah-rules"></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </section>
           <div class="market-workspace-tabs" role="tablist">
             <button
               type="button"
@@ -1816,8 +2093,15 @@
           <div
             class="market-workspace-panel"
             data-market-panel-content="scenarios"
-            hidden
           >
+            <div class="page-title">
+              <div>
+                <h3>Saved alert rules</h3>
+                <span class="muted"
+                  >These run only while Start Alerts is active.</span
+                >
+              </div>
+            </div>
             <div class="market-method-note">
               Save independent rules for any-item Market scans, Shopping List
               items, or Vendor opportunities. Item overrides use

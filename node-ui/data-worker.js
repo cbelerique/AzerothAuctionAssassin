@@ -2,6 +2,7 @@
 
 const { parentPort, workerData } = require("node:worker_threads")
 const { browseCurrentMarket } = require("./market-browser")
+const { queryAuctionHouse } = require("./auction-house")
 const {
   captureMarketMetrics,
   getItemDashboard,
@@ -90,6 +91,8 @@ function finalizeRealmAuctions(payload) {
 
 async function runTask(task, payload) {
   switch (task) {
+    case "query-auction-house":
+      return queryAuctionHouse(payload)
     case "browse-current-market":
       return browseCurrentMarket(payload)
     case "capture-market-metrics":
@@ -117,16 +120,27 @@ async function runTask(task, payload) {
   }
 }
 
-runTask(workerData.task, workerData.payload)
-  .then((result) => {
-    parentPort.postMessage({ type: "result", result })
-    parentPort.close()
-  })
-  .catch((error) => {
-    parentPort.postMessage({
-      type: "error",
-      error: error?.message || String(error),
-      stack: error?.stack || "",
+function postTaskResult(task, payload, requestId = null) {
+  runTask(task, payload)
+    .then((result) => {
+      parentPort.postMessage({ type: "result", result, requestId })
+      if (!workerData?.session) parentPort.close()
     })
-    parentPort.close()
+    .catch((error) => {
+      parentPort.postMessage({
+        type: "error",
+        error: error?.message || String(error),
+        stack: error?.stack || "",
+        requestId,
+      })
+      if (!workerData?.session) parentPort.close()
+    })
+}
+
+if (workerData?.session) {
+  parentPort.on("message", (message) => {
+    postTaskResult(message.task, message.payload, message.requestId)
   })
+} else {
+  postTaskResult(workerData.task, workerData.payload)
+}

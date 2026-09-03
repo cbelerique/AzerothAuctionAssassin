@@ -14,6 +14,10 @@ const {
 } = require("./alert-scenarios")
 const { trackMarketItems } = require("./market-metrics")
 const {
+  migrateLegacyShoppingLists,
+  normalizeShoppingLists,
+} = require("./shopping-lists")
+const {
   loadItemCatalog,
   normalizeCatalogItem,
   saveItemCatalog,
@@ -131,6 +135,7 @@ let FILES = {
   petIlvlList: path.join(DATA_DIR, "desired_pet_ilvl_list.json"),
   realmUpdates: path.join(DATA_DIR, "realm_updates.json"),
   alertScenarios: path.join(DATA_DIR, "alert_scenarios.json"),
+  shoppingLists: path.join(DATA_DIR, "shopping-lists.json"),
 }
 
 let REALM_FILES = {
@@ -157,6 +162,9 @@ const activeDataWorkers = new Set()
 const dataTaskTails = new Map()
 let metricTaskTail = Promise.resolve()
 let realmFinalizeTail = Promise.resolve()
+let auctionHouseWorker = null
+let auctionHouseRequestId = 0
+const auctionHouseRequests = new Map()
 
 function runDataWorker(task, payload) {
   return new Promise((resolve, reject) => {
@@ -188,6 +196,50 @@ function runDataWorker(task, payload) {
         reject(new Error("Background task ended before returning a result."))
       }
       settled = true
+    })
+  })
+}
+
+function ensureAuctionHouseWorker() {
+  if (auctionHouseWorker) return auctionHouseWorker
+  const worker = new Worker(path.join(__dirname, "data-worker.js"), {
+    workerData: { session: true },
+  })
+  auctionHouseWorker = worker
+  activeDataWorkers.add(worker)
+  worker.on("message", (message) => {
+    const pending = auctionHouseRequests.get(message?.requestId)
+    if (!pending) return
+    auctionHouseRequests.delete(message.requestId)
+    if (message.type === "result") pending.resolve(message.result)
+    else {
+      const error = new Error(message.error || "Auction query failed.")
+      if (message.stack) error.stack = message.stack
+      pending.reject(error)
+    }
+  })
+  const failPending = (error) => {
+    activeDataWorkers.delete(worker)
+    if (auctionHouseWorker === worker) auctionHouseWorker = null
+    for (const pending of auctionHouseRequests.values()) pending.reject(error)
+    auctionHouseRequests.clear()
+  }
+  worker.on("error", failPending)
+  worker.on("exit", (code) => {
+    if (auctionHouseWorker !== worker) return
+    failPending(new Error(`Auction data worker stopped with code ${code}.`))
+  })
+  return worker
+}
+
+function runAuctionHouseWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++auctionHouseRequestId
+    auctionHouseRequests.set(requestId, { resolve, reject })
+    ensureAuctionHouseWorker().postMessage({
+      requestId,
+      task: "query-auction-house",
+      payload,
     })
   })
 }
@@ -377,6 +429,7 @@ function saveBackup(fileType, data) {
       ilvlList: `${timestamp}_desired_ilvl_list.json`,
       petIlvlList: `${timestamp}_desired_pet_ilvl_list.json`,
       alertScenarios: `${timestamp}_alert_scenarios.json`,
+      shoppingLists: `${timestamp}_shopping_lists.json`,
     }
     const backupFilename = backupFilenames[fileType]
     if (backupFilename) {
@@ -469,6 +522,16 @@ function ensureDataFiles() {
     if (!fs.existsSync(filePath)) {
       writeJson(filePath, fallback)
     }
+  }
+
+  if (!fs.existsSync(FILES.shoppingLists)) {
+    writeJson(
+      FILES.shoppingLists,
+      migrateLegacyShoppingLists(
+        readJson(FILES.desiredItems, {}),
+        readJson(FILES.petIlvlList, [])
+      )
+    )
   }
 
   // Initialize realm list files if they don't exist (empty objects)
@@ -741,6 +804,9 @@ function setupIpc() {
         FILES.alertScenarios,
         defaultAlertScenarios(normalizedMegaData)
       ),
+      shoppingLists: normalizeShoppingLists(
+        readJson(FILES.shoppingLists, { lists: [] })
+      ),
       processRunning: Boolean(alertsProcess),
     }
   })
@@ -767,6 +833,7 @@ function setupIpc() {
       petIlvlList: path.join(DATA_DIR, "desired_pet_ilvl_list.json"),
       realmUpdates: path.join(DATA_DIR, "realm_updates.json"),
       alertScenarios: path.join(DATA_DIR, "alert_scenarios.json"),
+      shoppingLists: path.join(DATA_DIR, "shopping-lists.json"),
     }
 
     REALM_FILES = {
@@ -835,6 +902,35 @@ function setupIpc() {
     writeJson(FILES.alertScenarios, normalized)
     saveBackup("alertScenarios", normalized)
     return normalized
+  })
+
+  ipcMain.handle("save-shopping-lists", (_event, payload) => {
+    const normalized = normalizeShoppingLists(payload)
+    writeJson(FILES.shoppingLists, normalized)
+    saveBackup("shoppingLists", normalized)
+    return normalized
+  })
+
+  ipcMain.handle("query-auction-house", async (_event, payload = {}) => {
+    const normalizedRegion = String(payload.region || "").toUpperCase()
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+    try {
+      return await queueDataTask(`auction-house:${normalizedRegion}`, () =>
+        runAuctionHouseWorker({
+          ...payload,
+          region: normalizedRegion,
+          realms: readJson(realmFile, {}),
+          dataDir: DATA_DIR,
+          staticDir: STATIC_DIR,
+          shoppingLists: normalizeShoppingLists(
+            readJson(FILES.shoppingLists, { lists: [] })
+          ),
+        })
+      )
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
   })
 
   ipcMain.handle("import-tsm-items", (_event, exportString) => {

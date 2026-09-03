@@ -62,6 +62,10 @@ contextBridge.exposeInMainWorld("aaa", {
       forceRefresh,
     }),
   scanTsmDeals: (payload) => ipcRenderer.invoke("scan-tsm-deals", payload),
+  queryAuctionHouse: (payload) =>
+    ipcRenderer.invoke("query-auction-house", payload),
+  saveShoppingLists: (payload) =>
+    ipcRenderer.invoke("save-shopping-lists", payload),
   browseCurrentMarket: (payload) =>
     ipcRenderer.invoke("browse-current-market", payload),
   refreshItemMetadata: (payload) =>
