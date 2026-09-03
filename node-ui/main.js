@@ -4,8 +4,24 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron")
 const path = require("path")
 const fs = require("fs")
 const https = require("https")
+const { Worker } = require("node:worker_threads")
 const { fetch } = require("undici")
 const { importTsmItems } = require("./tsm-import")
+const { archiveSourceAsync } = require("./source-archive")
+const {
+  defaultAlertScenarios,
+  normalizeAlertScenarios,
+} = require("./alert-scenarios")
+const { trackMarketItems } = require("./market-metrics")
+const {
+  loadItemCatalog,
+  normalizeCatalogItem,
+  saveItemCatalog,
+} = require("./item-catalog")
+const {
+  auctionSourceUrl,
+  resolveAuctionSource,
+} = require("./blizzard-auction-source")
 
 // Get current app version
 const CURRENT_VERSION = require("../package.json").version
@@ -113,6 +129,8 @@ let FILES = {
   desiredItems: path.join(DATA_DIR, "desired_items.json"),
   ilvlList: path.join(DATA_DIR, "desired_ilvl_list.json"),
   petIlvlList: path.join(DATA_DIR, "desired_pet_ilvl_list.json"),
+  realmUpdates: path.join(DATA_DIR, "realm_updates.json"),
+  alertScenarios: path.join(DATA_DIR, "alert_scenarios.json"),
 }
 
 let REALM_FILES = {
@@ -131,8 +149,83 @@ let REALM_FILES = {
 }
 
 let alertsProcess = null
+let condensedAlertTimer = null
+let activeCondensedMonitorId = ""
 let mainWindow = null
 let logFileStream = null
+const activeDataWorkers = new Set()
+const dataTaskTails = new Map()
+let metricTaskTail = Promise.resolve()
+let realmFinalizeTail = Promise.resolve()
+
+function runDataWorker(task, payload) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, "data-worker.js"), {
+      workerData: { task, payload },
+    })
+    activeDataWorkers.add(worker)
+    let settled = false
+    worker.on("message", (message) => {
+      if (message?.type === "result") {
+        settled = true
+        resolve(message.result)
+      } else if (message?.type === "error") {
+        settled = true
+        const error = new Error(message.error || "Background task failed.")
+        if (message.stack) error.stack = message.stack
+        reject(error)
+      }
+    })
+    worker.on("error", (error) => {
+      if (!settled) reject(error)
+      settled = true
+    })
+    worker.on("exit", (code) => {
+      activeDataWorkers.delete(worker)
+      if (!settled && code !== 0) {
+        reject(new Error(`Background task stopped with code ${code}.`))
+      } else if (!settled) {
+        reject(new Error("Background task ended before returning a result."))
+      }
+      settled = true
+    })
+  })
+}
+
+function queueDataTask(key, createTask) {
+  const previous = dataTaskTails.get(key) || Promise.resolve()
+  const task = previous.catch(() => {}).then(createTask)
+  const tail = task.catch(() => {})
+  dataTaskTails.set(key, tail)
+  tail.finally(() => {
+    if (dataTaskTails.get(key) === tail) dataTaskTails.delete(key)
+  })
+  return task
+}
+
+function queueMarketMetrics(region, realms, itemIds = []) {
+  trackMarketItems(DATA_DIR, itemIds)
+  const task = metricTaskTail
+    .catch(() => {})
+    .then(() =>
+      runDataWorker("capture-market-metrics", {
+        dataDir: DATA_DIR,
+        region,
+        realms,
+        itemIds: [],
+      })
+    )
+  metricTaskTail = task
+  return task
+}
+
+function queueRealmFinalize(payload) {
+  const task = realmFinalizeTail
+    .catch(() => {})
+    .then(() => runDataWorker("finalize-realm-auctions", payload))
+  realmFinalizeTail = task
+  return task
+}
 
 function formatLogTimestamp(date = new Date()) {
   const pad = (value) => String(value).padStart(2, "0")
@@ -189,6 +282,81 @@ function writeJson(filePath, data) {
   }
 }
 
+async function refreshBlizzardItemMetadata(region, rawItemIds) {
+  const normalizedRegion = String(region || "").toUpperCase()
+  const itemIds = Array.from(
+    new Set(
+      (rawItemIds || [])
+        .map(Number)
+        .filter((itemId) => Number.isSafeInteger(itemId) && itemId > 0)
+    )
+  ).slice(0, 100)
+  if (!["NA", "EU"].includes(normalizedRegion) || !itemIds.length) {
+    throw new Error(
+      "A retail region and at least one valid item ID are required."
+    )
+  }
+  const credentials = readJson(FILES.megaData, {})
+  const clientId = String(credentials.WOW_CLIENT_ID || "").trim()
+  const clientSecret = String(credentials.WOW_CLIENT_SECRET || "").trim()
+  if (!clientId || !clientSecret) {
+    throw new Error("Blizzard credentials are missing.")
+  }
+  const tokenResponse = await fetch("https://oauth.battle.net/token", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Authorization: `Basic ${Buffer.from(
+        `${clientId}:${clientSecret}`
+      ).toString("base64")}`,
+    },
+    body: "grant_type=client_credentials",
+  })
+  const tokenData = await tokenResponse.json().catch(() => ({}))
+  if (!tokenResponse.ok || !tokenData.access_token) {
+    throw new Error("Blizzard authentication failed.")
+  }
+  const host = normalizedRegion === "NA" ? "us" : "eu"
+  const locale = normalizedRegion === "NA" ? "en_US" : "en_GB"
+  const params = new URLSearchParams({
+    namespace: `static-${host}`,
+    locale,
+  })
+  const catalog = loadItemCatalog(DATA_DIR, STATIC_DIR)
+  const items = []
+  const errors = []
+  for (let offset = 0; offset < itemIds.length; offset += 8) {
+    const batch = itemIds.slice(offset, offset + 8)
+    const responses = await Promise.all(
+      batch.map(async (itemId) => {
+        const response = await fetch(
+          `https://${host}.api.blizzard.com/data/wow/item/${itemId}?${params}`,
+          { headers: { Authorization: `Bearer ${tokenData.access_token}` } }
+        )
+        const raw = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          return { itemId, error: raw.detail || `HTTP ${response.status}` }
+        }
+        return { itemId, item: normalizeCatalogItem(raw) }
+      })
+    )
+    for (const result of responses) {
+      if (result.item) {
+        catalog.items[String(result.itemId)] = result.item
+        items.push(result.item)
+      } else {
+        errors.push({ itemId: result.itemId, error: result.error })
+      }
+    }
+  }
+  saveItemCatalog(DATA_DIR, catalog)
+  trackMarketItems(
+    DATA_DIR,
+    items.map((item) => item.itemId)
+  )
+  return { items, errors }
+}
+
 function getTimestampInt() {
   const now = new Date()
   return (
@@ -208,6 +376,7 @@ function saveBackup(fileType, data) {
       desiredItems: `${timestamp}_desired_items.json`,
       ilvlList: `${timestamp}_desired_ilvl_list.json`,
       petIlvlList: `${timestamp}_desired_pet_ilvl_list.json`,
+      alertScenarios: `${timestamp}_alert_scenarios.json`,
     }
     const backupFilename = backupFilenames[fileType]
     if (backupFilename) {
@@ -277,10 +446,23 @@ function ensureDataFiles() {
       ALERT_SOUND_FILE: "",
       MAX_IN_APP_ALERTS: 120,
       MAX_TELEGRAM_MESSAGES_PER_30_SECONDS: 20,
+      VENDOR_SNIPES_ENABLED: false,
+      MARKET_SCAN_ALERTS_ENABLED: true,
+      MARKET_SCAN_MIN_DISCOUNT_PERCENT: 20,
+      MARKET_SCAN_MIN_PROFIT_COPPER: 1000000,
+      MARKET_SCAN_MIN_SALE_RATE_PERCENT: 1,
+      MARKET_SCAN_MAX_BUYOUT_COPPER: 0,
+      MARKET_SCAN_RESULT_LIMIT: 200,
+      MIN_VENDOR_PROFIT_COPPER: 0,
+      MIN_VENDOR_TOTAL_PROFIT_COPPER: 0,
+      RUN_SCAN_ON_OPEN: true,
+      AUTO_REFRESH_MARKET_DATA: true,
     },
     [FILES.desiredItems]: {},
     [FILES.ilvlList]: [],
     [FILES.petIlvlList]: [],
+    [FILES.realmUpdates]: {},
+    [FILES.alertScenarios]: defaultAlertScenarios(readJson(FILES.megaData, {})),
   }
 
   for (const [filePath, fallback] of Object.entries(defaults)) {
@@ -311,6 +493,10 @@ function normalizeMegaData(input) {
     "TELEGRAM_ALERTS_ENABLED",
     "IN_APP_ALERTS_ENABLED",
     "ALERT_SOUND_ENABLED",
+    "VENDOR_SNIPES_ENABLED",
+    "MARKET_SCAN_ALERTS_ENABLED",
+    "RUN_SCAN_ON_OPEN",
+    "AUTO_REFRESH_MARKET_DATA",
   ])
   const intKeys = new Set([
     "MEGA_THREADS",
@@ -320,6 +506,13 @@ function normalizeMegaData(input) {
     "MAX_IN_APP_ALERTS",
     "MAX_TELEGRAM_MESSAGES_PER_30_SECONDS",
     "ALERT_SOUND_VOLUME",
+    "MIN_VENDOR_PROFIT_COPPER",
+    "MIN_VENDOR_TOTAL_PROFIT_COPPER",
+    "MARKET_SCAN_MIN_DISCOUNT_PERCENT",
+    "MARKET_SCAN_MIN_PROFIT_COPPER",
+    "MARKET_SCAN_MIN_SALE_RATE_PERCENT",
+    "MARKET_SCAN_MAX_BUYOUT_COPPER",
+    "MARKET_SCAN_RESULT_LIMIT",
   ])
 
   const output = {
@@ -331,6 +524,17 @@ function normalizeMegaData(input) {
     ALERT_SOUND_FILE: "",
     MAX_IN_APP_ALERTS: 120,
     MAX_TELEGRAM_MESSAGES_PER_30_SECONDS: 20,
+    VENDOR_SNIPES_ENABLED: false,
+    MARKET_SCAN_ALERTS_ENABLED: true,
+    MARKET_SCAN_MIN_DISCOUNT_PERCENT: 20,
+    MARKET_SCAN_MIN_PROFIT_COPPER: 1000000,
+    MARKET_SCAN_MIN_SALE_RATE_PERCENT: 1,
+    MARKET_SCAN_MAX_BUYOUT_COPPER: 0,
+    MARKET_SCAN_RESULT_LIMIT: 200,
+    MIN_VENDOR_PROFIT_COPPER: 0,
+    MIN_VENDOR_TOTAL_PROFIT_COPPER: 0,
+    RUN_SCAN_ON_OPEN: true,
+    AUTO_REFRESH_MARKET_DATA: true,
     ...(input || {}),
   }
   for (const key of Object.keys(output)) {
@@ -532,6 +736,11 @@ function setupIpc() {
       desiredItems: readJson(FILES.desiredItems, {}),
       ilvlList: readJson(FILES.ilvlList, []),
       petIlvlList: readJson(FILES.petIlvlList, []),
+      realmUpdates: readJson(FILES.realmUpdates, {}),
+      alertScenarios: readJson(
+        FILES.alertScenarios,
+        defaultAlertScenarios(normalizedMegaData)
+      ),
       processRunning: Boolean(alertsProcess),
     }
   })
@@ -556,6 +765,8 @@ function setupIpc() {
       desiredItems: path.join(DATA_DIR, "desired_items.json"),
       ilvlList: path.join(DATA_DIR, "desired_ilvl_list.json"),
       petIlvlList: path.join(DATA_DIR, "desired_pet_ilvl_list.json"),
+      realmUpdates: path.join(DATA_DIR, "realm_updates.json"),
+      alertScenarios: path.join(DATA_DIR, "alert_scenarios.json"),
     }
 
     REALM_FILES = {
@@ -616,6 +827,13 @@ function setupIpc() {
     const successMsg = `[SAVE] Successfully saved desired_items.json\n`
     console.log(successMsg.trim())
     sendToLogPanel(successMsg)
+    return normalized
+  })
+
+  ipcMain.handle("save-alert-scenarios", (_event, payload) => {
+    const normalized = normalizeAlertScenarios(payload)
+    writeJson(FILES.alertScenarios, normalized)
+    saveBackup("alertScenarios", normalized)
     return normalized
   })
 
@@ -682,6 +900,17 @@ function setupIpc() {
         ALERT_SOUND_FILE: "",
         MAX_IN_APP_ALERTS: 120,
         MAX_TELEGRAM_MESSAGES_PER_30_SECONDS: 20,
+        VENDOR_SNIPES_ENABLED: false,
+        MARKET_SCAN_ALERTS_ENABLED: true,
+        MARKET_SCAN_MIN_DISCOUNT_PERCENT: 20,
+        MARKET_SCAN_MIN_PROFIT_COPPER: 1000000,
+        MARKET_SCAN_MIN_SALE_RATE_PERCENT: 1,
+        MARKET_SCAN_MAX_BUYOUT_COPPER: 0,
+        MARKET_SCAN_RESULT_LIMIT: 200,
+        MIN_VENDOR_PROFIT_COPPER: 0,
+        MIN_VENDOR_TOTAL_PROFIT_COPPER: 0,
+        RUN_SCAN_ON_OPEN: true,
+        AUTO_REFRESH_MARKET_DATA: true,
       }
     )
     const normalized = normalizeMegaData(defaultData)
@@ -740,6 +969,10 @@ function setupIpc() {
       logFileStream.write(line)
     }
     return { success: true }
+  })
+
+  ipcMain.handle("load-realm-updates", () => {
+    return readJson(FILES.realmUpdates, {})
   })
 
   ipcMain.handle("import-json", async (_event, { target }) => {
@@ -989,17 +1222,17 @@ function setupIpc() {
     }
   })
 
-  const launchMega = (debugRun = false) => {
+  const launchMega = (
+    debugRun = false,
+    startupCheck = false,
+    vendorOnly = false
+  ) => {
     if (alertsProcess) {
       return { alreadyRunning: true }
     }
 
-    // Set up log callback to send to renderer and write to file
-    const sendLog = (line) => {
-      emitLogMessage(line)
-    }
-
-    const sendExit = (code) => {
+    const sendExit = (code, worker) => {
+      if (worker && alertsProcess !== worker) return
       BrowserWindow.getAllWindows().forEach((win) =>
         win.webContents.send("mega-exit", code)
       )
@@ -1007,111 +1240,147 @@ function setupIpc() {
     }
 
     try {
-      // Load and run mega-alerts directly in this process
-      const megaAlertsPath = path.join(__dirname, "mega-alerts.js")
-      const megaAlerts = require(megaAlertsPath)
-
-      // Reset module-level state to ensure fresh state on each run
-      // This prevents STOP_REQUESTED flag from persisting across runs
-      if (megaAlerts.reset) {
-        megaAlerts.reset()
-      }
-
-      // Set paths first (important for packaged apps)
-      if (megaAlerts.setPaths) {
-        megaAlerts.setPaths(DATA_DIR, STATIC_DIR)
-      }
-
-      // Set up callbacks
-      if (megaAlerts.setLogCallback) {
-        megaAlerts.setLogCallback(sendLog)
-      }
-      if (megaAlerts.setStopCallback) {
-        megaAlerts.setStopCallback(() => sendExit(0))
-      }
-      if (megaAlerts.setAlertEmbedCallback) {
-        megaAlerts.setAlertEmbedCallback((embed) => {
+      const worker = new Worker(path.join(__dirname, "mega-worker.js"), {
+        workerData: {
+          dataDir: DATA_DIR,
+          staticDir: STATIC_DIR,
+          options: { debug: debugRun, startupCheck, vendorOnly },
+        },
+      })
+      alertsProcess = worker
+      worker.on("message", (message) => {
+        if (message?.type === "log") {
+          emitLogMessage(message.line)
+        } else if (message?.type === "alert-embed") {
           BrowserWindow.getAllWindows().forEach((win) =>
-            win.webContents.send("mega-alert-embed", embed)
+            win.webContents.send("mega-alert-embed", message.embed)
           )
-        })
-      }
-
-      // Run in background (don't await - it runs continuously)
-      megaAlerts
-        .main({ debug: debugRun })
-        .then(() => {
-          // A debug scan completes after one pass. Clear the UI state instead
-          // of leaving it incorrectly marked as a continuously running scan.
-          if (debugRun) sendExit(0)
-        })
-        .catch((err) => {
-          sendLog(`Error in mega alerts: ${err.message || err}`)
-          if (err.stack) {
-            sendLog(err.stack)
-          }
-          sendExit(1)
-        })
-
-      alertsProcess = true // Mark as running
+        } else if (message?.type === "realm-update") {
+          BrowserWindow.getAllWindows().forEach((win) =>
+            win.webContents.send("realm-update", message.update)
+          )
+        } else if (message?.type === "complete") {
+          sendExit(0, worker)
+        } else if (message?.type === "error") {
+          emitLogMessage(`Error in mega alerts: ${message.error}\n`)
+          if (message.stack) emitLogMessage(`${message.stack}\n`)
+          sendExit(1, worker)
+        }
+      })
+      worker.on("error", (error) => {
+        emitLogMessage(`Error in mega alerts: ${error.message || error}\n`)
+        sendExit(1, worker)
+      })
+      worker.on("exit", (code) => sendExit(code, worker))
       return { started: true }
     } catch (err) {
       alertsProcess = null
-      sendLog(`Error launching alerts: ${err.message || err}`)
-      if (err.stack) {
-        sendLog(err.stack)
-      }
+      emitLogMessage(`Error launching alerts: ${err.message || err}\n`)
+      if (err.stack) emitLogMessage(`${err.stack}\n`)
       sendExit(1)
       return { error: err.message || String(err) }
     }
   }
 
-  ipcMain.handle("run-mega", () => launchMega(false))
+  const requestCondensedAlertCycle = () => {
+    if (!activeCondensedMonitorId) return
+    BrowserWindow.getAllWindows().forEach((win) =>
+      win.webContents.send("condensed-alert-cycle", {
+        monitorId: activeCondensedMonitorId,
+      })
+    )
+  }
+
+  ipcMain.handle("run-mega", () => {
+    if (alertsProcess) return { alreadyRunning: true }
+    const config = normalizeMegaData(readJson(FILES.megaData, {}))
+    const scenarios = normalizeAlertScenarios(
+      readJson(FILES.alertScenarios, [])
+    )
+    const hasEnabledScenario = scenarios.some(
+      (scenario) => scenario.enabled !== false
+    )
+    if (!hasEnabledScenario) {
+      return {
+        error: "Enable at least one saved Alert Scenario in Market Scan.",
+      }
+    }
+    activeCondensedMonitorId = `${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2)}`
+    alertsProcess = "condensed"
+    condensedAlertTimer = setInterval(requestCondensedAlertCycle, 5 * 60 * 1000)
+    setTimeout(requestCondensedAlertCycle, 0)
+    emitLogMessage(
+      "Started condensed alerts. Checking AH and TSM updates every five minutes; each cycle can emit at most one Market Scan alert and one Vendoring alert.\n"
+    )
+    return { started: true, monitorId: activeCondensedMonitorId }
+  })
+  ipcMain.handle("send-condensed-alerts", async (_event, payload = {}) => {
+    if (
+      !activeCondensedMonitorId ||
+      payload.monitorId !== activeCondensedMonitorId
+    ) {
+      return { ignored: true, reason: "monitor-stopped" }
+    }
+    const embeds = (Array.isArray(payload.embeds) ? payload.embeds : []).slice(
+      0,
+      2
+    )
+    if (!embeds.length) return { sent: 0 }
+    const config = normalizeMegaData(readJson(FILES.megaData, {}))
+    const megaAlerts = require(path.join(__dirname, "mega-alerts.js"))
+    for (const embed of embeds) {
+      if (config.IN_APP_ALERTS_ENABLED) {
+        BrowserWindow.getAllWindows().forEach((win) =>
+          win.webContents.send("mega-alert-embed", embed)
+        )
+      }
+      await megaAlerts.sendDiscordEmbed(config.MEGA_WEBHOOK_URL, embed, {
+        postToDiscord: config.DISCORD_ALERTS_ENABLED,
+        notifyApp: false,
+        notifyCallback: false,
+      })
+      await megaAlerts.sendTelegramEmbed(
+        config.TELEGRAM_BOT_TOKEN,
+        config.TELEGRAM_CHAT_ID,
+        embed,
+        config.TELEGRAM_ALERTS_ENABLED
+      )
+    }
+    return { sent: embeds.length }
+  })
   ipcMain.handle("run-debug-scan", () => launchMega(true))
+  ipcMain.handle("run-vendor-scan", () => launchMega(false, false, true))
+  ipcMain.handle("run-startup-realm-check", () => launchMega(false, true))
 
   ipcMain.handle("stop-mega", async () => {
-    if (alertsProcess) {
+    if (activeCondensedMonitorId) {
+      if (condensedAlertTimer) clearInterval(condensedAlertTimer)
+      condensedAlertTimer = null
+      activeCondensedMonitorId = ""
+      alertsProcess = null
+      BrowserWindow.getAllWindows().forEach((win) =>
+        win.webContents.send("mega-exit", 0)
+      )
+      emitLogMessage("Stopped condensed alerts.\n")
+      return { stopped: true }
+    }
+    if (alertsProcess instanceof Worker) {
+      const worker = alertsProcess
       try {
-        const megaAlertsPath = path.join(__dirname, "mega-alerts.js")
-        const megaAlerts = require(megaAlertsPath)
-        if (megaAlerts.requestStop) {
-          megaAlerts.requestStop()
+        worker.postMessage({ type: "stop" })
+        await Promise.race([
+          new Promise((resolve) => worker.once("exit", resolve)),
+          new Promise((resolve) => setTimeout(resolve, 5000)),
+        ])
+        if (alertsProcess === worker) {
+          await worker.terminate()
+          alertsProcess = null
+          BrowserWindow.getAllWindows().forEach((win) =>
+            win.webContents.send("mega-exit", 0)
+          )
         }
-
-        // Wait for stop to complete with timeout fallback
-        // The stopCallback (sendExit) will set alertsProcess = null when stop completes
-        await new Promise((resolve) => {
-          // Check if already stopped (callback may have fired synchronously)
-          if (!alertsProcess) {
-            resolve()
-            return
-          }
-
-          let intervalId
-          let timeoutId
-
-          const cleanup = () => {
-            if (intervalId) clearInterval(intervalId)
-            if (timeoutId) clearTimeout(timeoutId)
-          }
-
-          // Poll to see if state was cleared by callback
-          intervalId = setInterval(() => {
-            if (!alertsProcess) {
-              cleanup()
-              resolve()
-            }
-          }, 50) // Check every 50ms
-
-          // Timeout fallback: clear state after 1 second even if callback didn't fire
-          timeoutId = setTimeout(() => {
-            cleanup()
-            if (alertsProcess) {
-              alertsProcess = null
-            }
-            resolve()
-          }, 1000)
-        })
       } catch (err) {
         console.error("Error stopping alerts:", err)
         alertsProcess = null
@@ -1211,6 +1480,279 @@ function setupIpc() {
     return lists
   })
 
+  ipcMain.handle(
+    "scan-tsm-market",
+    async (_event, { region, itemId, forceRefresh = false }) => {
+      const normalizedRegion = String(region || "").toUpperCase()
+      const realmFile = REALM_FILES[normalizedRegion]
+      if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+      try {
+        return await queueDataTask(`tsm-data:${normalizedRegion}`, () =>
+          runDataWorker("scan-tsm-market", {
+            region: normalizedRegion,
+            itemId,
+            realms: readJson(realmFile, {}),
+            dataDir: DATA_DIR,
+            forceRefresh: Boolean(forceRefresh),
+          })
+        )
+      } catch (error) {
+        return { error: error.message || String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle("scan-tsm-deals", async (_event, payload = {}) => {
+    const normalizedRegion = String(payload.region || "").toUpperCase()
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+    try {
+      const result = await queueDataTask(`tsm-data:${normalizedRegion}`, () =>
+        runDataWorker("scan-tsm-deals", {
+          region: normalizedRegion,
+          realms: readJson(realmFile, {}),
+          dataDir: DATA_DIR,
+          minDiscountPercent: payload.minDiscountPercent,
+          minProfitCopper: payload.minProfitCopper,
+          minSaleRate: payload.minSaleRate,
+          maxBuyoutCopper: payload.maxBuyoutCopper,
+          includeItemIds: payload.includeItemIds,
+          itemDiscountOverrides: payload.itemDiscountOverrides,
+          limit: payload.limit,
+        })
+      )
+      const itemNames = readJson(path.join(STATIC_DIR, "item_names.json"), {})
+      result.deals = (result.deals || []).map((deal) => ({
+        ...deal,
+        itemName:
+          itemNames[String(deal.itemId)] ||
+          deal.itemName ||
+          `Item ${deal.itemId}`,
+      }))
+      return result
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle("scan-market-shopping-list", async (_event, payload = {}) => {
+    const normalizedRegion = String(payload.region || "").toUpperCase()
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+    try {
+      const result = await queueDataTask(
+        `shopping-list:${normalizedRegion}:${payload.mode || "items"}`,
+        () =>
+          runDataWorker("scan-market-shopping-list", {
+            region: normalizedRegion,
+            realms: readJson(realmFile, {}),
+            dataDir: DATA_DIR,
+            desiredItems: readJson(FILES.desiredItems, {}),
+            petRules: readJson(FILES.petIlvlList, []),
+            mode: payload.mode,
+            limit: payload.limit,
+          })
+      )
+      const names = readJson(
+        path.join(
+          STATIC_DIR,
+          payload.mode === "pets" ? "pet_names.json" : "item_names.json"
+        ),
+        {}
+      )
+      result.results = (result.results || []).map((row) => ({
+        ...row,
+        ...(payload.mode === "pets"
+          ? { petName: names[String(row.petId)] || "" }
+          : { itemName: names[String(row.itemId)] || "" }),
+      }))
+      return result
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle("scan-vendor-cache", async (_event, payload = {}) => {
+    const normalizedRegion = String(payload.region || "").toUpperCase()
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+    try {
+      return await queueDataTask(`vendor-scan:${normalizedRegion}`, () =>
+        runDataWorker("scan-vendor-cache", {
+          region: normalizedRegion,
+          realms: readJson(realmFile, {}),
+          dataDir: DATA_DIR,
+          staticDir: STATIC_DIR,
+          minUnitProfitCopper: payload.minUnitProfitCopper,
+          minRealmProfitCopper: payload.minRealmProfitCopper,
+          limit: payload.limit,
+        })
+      )
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle("browse-current-market", async (_event, payload = {}) => {
+    const normalizedRegion = String(payload.region || "").toUpperCase()
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+    try {
+      return await queueDataTask(`market-browse:${normalizedRegion}`, () =>
+        runDataWorker("browse-current-market", {
+          region: normalizedRegion,
+          realms: readJson(realmFile, {}),
+          dataDir: DATA_DIR,
+          staticDir: STATIC_DIR,
+          query: payload.query,
+          classId: payload.classId,
+          subclassId: payload.subclassId,
+          limit: payload.limit,
+        })
+      )
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle("refresh-item-metadata", async (_event, payload = {}) => {
+    const region = String(payload.region || "").toUpperCase()
+    const itemId = Number(payload.itemId)
+    if (!["NA", "EU"].includes(region) || !Number.isSafeInteger(itemId)) {
+      return { error: "A retail region and valid item ID are required." }
+    }
+    try {
+      const result = await refreshBlizzardItemMetadata(region, [itemId])
+      const item = result.items[0]
+      if (!item) {
+        return {
+          error: result.errors[0]?.error || "Item metadata was not found.",
+        }
+      }
+      return { success: true, item }
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle(
+    "refresh-item-metadata-batch",
+    async (_event, payload = {}) => {
+      try {
+        const result = await refreshBlizzardItemMetadata(
+          payload.region,
+          payload.itemIds
+        )
+        return { success: true, ...result }
+      } catch (error) {
+        return { error: error.message || String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle("capture-market-metrics", async (_event, payload = {}) => {
+    const normalizedRegion = String(payload.region || "").toUpperCase()
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+    try {
+      const desired = Object.keys(readJson(FILES.desiredItems, {})).map(Number)
+      const scenarios = readJson(FILES.alertScenarios, [])
+      const overrides = scenarios.flatMap((scenario) =>
+        Object.keys(scenario.itemDiscountOverrides || {}).map(Number)
+      )
+      return await queueMarketMetrics(
+        normalizedRegion,
+        readJson(realmFile, {}),
+        [...desired, ...overrides, ...(payload.itemIds || [])]
+      )
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle("get-market-dashboard", async (_event, payload = {}) => {
+    const normalizedRegion = String(payload.region || "").toUpperCase()
+    const itemId = Number(payload.itemId)
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile || !Number.isSafeInteger(itemId) || itemId <= 0) {
+      return { error: "A valid region and item ID are required." }
+    }
+    try {
+      await queueMarketMetrics(normalizedRegion, readJson(realmFile, {}), [
+        itemId,
+      ])
+      return await runDataWorker("get-market-dashboard", {
+        dataDir: DATA_DIR,
+        staticDir: STATIC_DIR,
+        region: normalizedRegion,
+        itemId,
+      })
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle("get-market-sales-insights", async (_event, payload = {}) => {
+    try {
+      return await queueDataTask("market-sales-insights", () =>
+        runDataWorker("get-market-sales-insights", {
+          dataDir: DATA_DIR,
+          staticDir: STATIC_DIR,
+          region: String(payload.region || "").toUpperCase(),
+        })
+      )
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
+  ipcMain.handle("refresh-tsm-market-data", async (_event, { region }) => {
+    const normalizedRegion = String(region || "").toUpperCase()
+    const realmFile = REALM_FILES[normalizedRegion]
+    if (!realmFile) return { error: `Unknown region: ${normalizedRegion}` }
+    try {
+      const result = await queueDataTask(`tsm-data:${normalizedRegion}`, () =>
+        runDataWorker("refresh-tsm-market-data", {
+          region: normalizedRegion,
+          realms: readJson(realmFile, {}),
+          dataDir: DATA_DIR,
+          forceRefresh: true,
+        })
+      )
+      const history = readJson(FILES.realmUpdates, {})
+      for (const realm of result.realms) {
+        const update = {
+          source: "TSM",
+          dataSetID: `TSM-${realm.connectedRealmId}`,
+          connectedRealmId: realm.connectedRealmId,
+          dataSetName: realm.names,
+          lastUploadTimeRaw: realm.updatedAt || realm.fetchedAt,
+          lastUploadUnix: Math.floor(
+            new Date(realm.updatedAt || realm.fetchedAt).getTime() / 1000
+          ),
+          retrievedAt: realm.fetchedAt,
+          region: normalizedRegion,
+          updated: !realm.cached,
+          stale: realm.stale,
+          error: realm.error,
+        }
+        history[`TSM:${normalizedRegion}:${realm.connectedRealmId}`] = update
+        BrowserWindow.getAllWindows().forEach((win) =>
+          win.webContents.send("realm-update", update)
+        )
+      }
+      writeJson(FILES.realmUpdates, history)
+      return {
+        success: true,
+        updated: result.realms.filter((realm) => !realm.cached).length,
+        checked: result.realms.length,
+        realms: result.realms,
+      }
+    } catch (error) {
+      return { error: error.message || String(error) }
+    }
+  })
+
   ipcMain.handle("save-realm-list", (_event, region, realms) => {
     const filePath = REALM_FILES[region]
     if (!filePath) return { error: "Unknown region" }
@@ -1230,6 +1772,293 @@ function setupIpc() {
     sendToLogPanel(successMsg)
     return normalized
   })
+
+  ipcMain.handle("resolve-realm", async (_event, { region, realmName }) => {
+    const regionConfig = {
+      NA: { host: "us", namespace: "dynamic-us", locale: "en_US" },
+      EU: { host: "eu", namespace: "dynamic-eu", locale: "en_GB" },
+      NACLASSIC: {
+        host: "us",
+        namespace: "dynamic-classic-us",
+        locale: "en_US",
+      },
+      EUCLASSIC: {
+        host: "eu",
+        namespace: "dynamic-classic-eu",
+        locale: "en_GB",
+      },
+      NASODCLASSIC: {
+        host: "us",
+        namespace: "dynamic-classic1x-us",
+        locale: "en_US",
+      },
+      EUSODCLASSIC: {
+        host: "eu",
+        namespace: "dynamic-classic1x-eu",
+        locale: "en_GB",
+      },
+    }[region]
+    if (!regionConfig) return { error: `Unknown region: ${region}` }
+
+    const slug = String(realmName || "")
+      .trim()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[’']/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+    if (!slug) return { error: "Enter a realm name first." }
+
+    const credentials = readJson(FILES.megaData, {})
+    const clientId = String(credentials.WOW_CLIENT_ID || "").trim()
+    const clientSecret = String(credentials.WOW_CLIENT_SECRET || "").trim()
+    if (!clientId || !clientSecret) {
+      return {
+        error: "Save your Blizzard client ID and secret in Settings first.",
+      }
+    }
+
+    try {
+      const tokenResponse = await fetch("https://oauth.battle.net/token", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Basic ${Buffer.from(
+            `${clientId}:${clientSecret}`
+          ).toString("base64")}`,
+        },
+        body: "grant_type=client_credentials",
+      })
+      const tokenData = await tokenResponse.json().catch(() => ({}))
+      if (!tokenResponse.ok || !tokenData.access_token) {
+        return {
+          error: `Blizzard authentication failed (${tokenResponse.status}).`,
+        }
+      }
+
+      const params = new URLSearchParams({
+        namespace: regionConfig.namespace,
+        locale: regionConfig.locale,
+      })
+      const url = `https://${
+        regionConfig.host
+      }.api.blizzard.com/data/wow/realm/${encodeURIComponent(slug)}?${params}`
+      const realmResponse = await fetch(url, {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      })
+      const realm = await realmResponse.json().catch(() => ({}))
+      if (!realmResponse.ok) {
+        return {
+          error:
+            realm.detail ||
+            `Blizzard could not find “${realmName}” (${realmResponse.status}).`,
+        }
+      }
+
+      const connectedHref = realm.connected_realm?.href || ""
+      const connectedMatch = connectedHref.match(/connected-realm\/(\d+)/)
+      const connectedRealmId = connectedMatch ? Number(connectedMatch[1]) : NaN
+      if (!Number.isFinite(connectedRealmId)) {
+        return {
+          error: "Blizzard returned the realm without a connected-realm ID.",
+        }
+      }
+      return {
+        id: connectedRealmId,
+        realmId: Number(realm.id),
+        name: realm.name || realmName,
+        slug: realm.slug || slug,
+      }
+    } catch (err) {
+      return { error: `Realm lookup failed: ${err.message || String(err)}` }
+    }
+  })
+
+  ipcMain.handle(
+    "refresh-realm-auctions",
+    async (_event, { region, realmName, connectedRealmId }) => {
+      const credentials = readJson(FILES.megaData, {})
+      const source = resolveAuctionSource({
+        region,
+        connectedRealmId,
+        realmName,
+        faction: credentials.FACTION,
+      })
+      if (!source) {
+        return { error: "A valid auction source is required." }
+      }
+      const id = source.id
+
+      const clientId = String(credentials.WOW_CLIENT_ID || "").trim()
+      const clientSecret = String(credentials.WOW_CLIENT_SECRET || "").trim()
+      if (!clientId || !clientSecret) {
+        return {
+          error: "Save your Blizzard client ID and secret in Settings first.",
+        }
+      }
+
+      const cachePath = path.join(
+        DATA_DIR,
+        "realm-auctions",
+        `${region}-${id}.json`
+      )
+
+      try {
+        const previousMetadata = await runDataWorker(
+          "read-realm-cache-metadata",
+          { cachePath }
+        )
+        const tokenResponse = await fetch("https://oauth.battle.net/token", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Authorization: `Basic ${Buffer.from(
+              `${clientId}:${clientSecret}`
+            ).toString("base64")}`,
+          },
+          body: "grant_type=client_credentials",
+        })
+        const tokenData = await tokenResponse.json().catch(() => ({}))
+        if (!tokenResponse.ok || !tokenData.access_token) {
+          return {
+            error: `Blizzard authentication failed (${tokenResponse.status}).`,
+          }
+        }
+
+        const archivedFiles = []
+        let lastModified = null
+        for (const suffix of source.suffixes) {
+          const url = auctionSourceUrl(source, suffix)
+          const requestHeaders = {
+            Authorization: `Bearer ${tokenData.access_token}`,
+          }
+          if (
+            source.suffixes.length === 1 &&
+            previousMetadata?.lastModified &&
+            !source.classic
+          ) {
+            requestHeaders["If-Modified-Since"] = previousMetadata.lastModified
+          }
+          const response = await fetch(url, {
+            headers: requestHeaders,
+          })
+          if (response.status === 304) {
+            return {
+              success: true,
+              upToDate: true,
+              update: readJson(FILES.realmUpdates, {})[`${region}:${id}`],
+            }
+          }
+          const rawText = await response.text()
+          if (!response.ok) {
+            let data = {}
+            try {
+              data = JSON.parse(rawText)
+            } catch {
+              // Preserve the generic HTTP error when the response is not JSON.
+            }
+            return {
+              error:
+                data.detail ||
+                `Blizzard auction request failed (${response.status}).`,
+            }
+          }
+          const responseRetrievedAt = new Date().toISOString()
+          const responseLastModified =
+            response.headers.get("last-modified") || ""
+          archivedFiles.push(
+            await archiveSourceAsync({
+              dataDir: DATA_DIR,
+              category: [
+                "blizzard-auctions",
+                region,
+                source.isCommodity ? "commodities" : id,
+              ],
+              sourceName: source.isCommodity
+                ? "commodities"
+                : suffix
+                ? `auctions-${suffix.replace("/", "")}`
+                : "auctions",
+              extension: ".json",
+              content: rawText,
+              retrievedAt: responseRetrievedAt,
+              metadata: {
+                provider: "Blizzard Game Data API",
+                sourceUrl: url,
+                region,
+                connectedRealmId: id,
+                realmName: source.displayName,
+                auctionSource: source.isCommodity
+                  ? "regional-commodities"
+                  : "connected-realm",
+                factionEndpoint: suffix || "all",
+                status: response.status,
+                lastModified: responseLastModified,
+                byteLength: Buffer.byteLength(rawText, "utf8"),
+              },
+            })
+          )
+          lastModified = responseLastModified || lastModified
+        }
+
+        const retrievedAt = new Date().toISOString()
+        if (
+          lastModified &&
+          previousMetadata?.lastModified &&
+          lastModified === previousMetadata.lastModified
+        ) {
+          return {
+            success: true,
+            upToDate: true,
+            update: readJson(FILES.realmUpdates, {})[`${region}:${id}`],
+          }
+        }
+        const finalized = await queueRealmFinalize({
+          archivePaths: archivedFiles,
+          cachePath,
+          historyPath: path.join(DATA_DIR, "realm-sale-history.json"),
+          region,
+          connectedRealmId: id,
+          realmNames: [source.displayName],
+          retrievedAt,
+          lastModified: lastModified || retrievedAt,
+        })
+        const auctionCount = Number(finalized?.auctionCount || 0)
+        const update = {
+          source: "Blizzard AH",
+          dataSetID: id,
+          dataSetName: [source.displayName],
+          lastUploadTimeRaw: lastModified || retrievedAt,
+          lastUploadUnix: Math.floor(
+            new Date(lastModified || retrievedAt).getTime() / 1000
+          ),
+          retrievedAt,
+          region,
+          tableName: source.tableName,
+          auctionCount,
+        }
+        const history = readJson(FILES.realmUpdates, {})
+        history[`${region}:${id}`] = update
+        writeJson(FILES.realmUpdates, history)
+        BrowserWindow.getAllWindows().forEach((win) =>
+          win.webContents.send("realm-update", update)
+        )
+        emitLogMessage(
+          `Pulled ${auctionCount.toLocaleString()} current auctions for ${
+            source.displayName
+          }; archived ${archivedFiles.length} source file${
+            archivedFiles.length === 1 ? "" : "s"
+          }.\n`
+        )
+        return { success: true, update, archivedFiles }
+      } catch (err) {
+        return {
+          error: `Latest realm pull failed: ${err.message || String(err)}`,
+        }
+      }
+    }
+  )
 
   // Data directory selection handlers
   ipcMain.handle("get-data-dir", () => {
@@ -1498,6 +2327,9 @@ app.on("window-all-closed", () => {
 })
 
 app.on("before-quit", () => {
+  if (alertsProcess instanceof Worker) alertsProcess.terminate().catch(() => {})
+  for (const worker of activeDataWorkers) worker.terminate().catch(() => {})
+  activeDataWorkers.clear()
   // Close log file stream on app quit
   if (logFileStream) {
     const endMessage = `=== Log ended at ${new Date().toISOString()} ===\n`

@@ -6,6 +6,19 @@ AzerothAuctionAssassinData/desired_pets.json
 AzerothAuctionAssassinData/mega_data.json
 AzerothAuctionAssassinData/backup/*
 AzerothAuctionAssassinData/logs/*
+AzerothAuctionAssassinData/alert_scenarios.json
+AzerothAuctionAssassinData/market-metrics.json
+AzerothAuctionAssassinData/market-metrics-state.json
+AzerothAuctionAssassinData/realm-auctions/
+AzerothAuctionAssassinData/realm-sale-history.json
+AzerothAuctionAssassinData/realm_updates.json
+AzerothAuctionAssassinData/source-archive/
+AzerothAuctionAssassinData/tracked-market-items.json
+AzerothAuctionAssassinData/tsm-market-cache/
+AzerothAuctionAssassinData/*-connected-realm-markets.csv
+AzerothAuctionAssassinData/*-connected-realm-markets.json
+AzerothAuctionAssassinData/vendor-price-cache.json
+StaticData/vendor_prices.json.checkpoint.json
 userinput.py
 
 # Byte-compiled / optimized / DLL files

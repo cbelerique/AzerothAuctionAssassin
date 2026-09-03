@@ -15,6 +15,9 @@ const ALERTS_VIEW_STORAGE_KEY = "aaa-alerts-view-mode"
 const ALERTS_SEARCH_STORAGE_KEY = "aaa-alerts-search-query"
 
 const alertEmbedHistory = []
+const vendoringResults = new Map()
+const selectedVendoringResults = new Set()
+const vendoringSort = { column: "profit", direction: "desc" }
 
 const ALERT_VIEW_MODES = ["sheet", "discord", "details"]
 
@@ -99,6 +102,7 @@ function loadStoredAlertsViewMode() {
 
 let alertsViewMode = loadStoredAlertsViewMode()
 let alertsStreamSearchRaw = ""
+let alertsFindTypeFilter = ""
 
 function loadStoredAlertsSearchQuery() {
   try {
@@ -396,6 +400,7 @@ function stripLeadingColonSpace(val) {
 
 function getSheetColumnHeaderLabel(col) {
   if (col === "time") return "Time"
+  if (col === "find_type") return "Find type"
   if (LINK_COLUMN_DISPLAY[col]) return LINK_COLUMN_DISPLAY[col]
   if (col.startsWith("link_")) {
     const slug = col.slice(5)
@@ -472,7 +477,19 @@ function parseFieldKeyValues(text) {
 }
 
 const SHEET_COL_ORDER = [
+  "find_type",
   "item",
+  "total_profit_copper",
+  "total_profit",
+  "ah_deposit_60pct",
+  "quantity",
+  "unit_profit",
+  "vendor_unit_price",
+  "vendor_item_level",
+  "unit_buy_price",
+  "lot_count",
+  "total_purchase",
+  "total_vendor_value",
   "buyout_prices",
   "realmNames",
   "time",
@@ -678,6 +695,27 @@ function expandPriceArrayRows(row) {
   return out
 }
 
+function classifyAlertFindType(embed, row = {}) {
+  if (row.find_type) {
+    return String(row.find_type) === "Items"
+      ? "Shopping List"
+      : String(row.find_type)
+  }
+  const title = String(embed?.title || "")
+  if (/VENDOR PROFIT/i.test(title) || row.vendor_unit_price) return "Vendoring"
+  if (/MARKET SCAN/i.test(title) || row.market_scan) return "Market Scan"
+  if (/TOKEN/i.test(title)) return "Token"
+  if (row.petID || row.pet_level) return "Pets"
+  if (row.ilvl || row.vendor_item_level) return "BOE Gear"
+  return "Shopping List"
+}
+
+function embedMatchesFindType(embed, wantedType) {
+  if (!wantedType) return true
+  const rows = buildSpreadsheetRowsForEmbed(embed)
+  return rows.some((row) => row.find_type === wantedType)
+}
+
 function buildSpreadsheetRowsForEmbed(embed) {
   const fields = Array.isArray(embed.fields) ? embed.fields : []
   const meta = parseDescriptionMeta(embed.description)
@@ -687,12 +725,17 @@ function buildSpreadsheetRowsForEmbed(embed) {
     row.message = String(embed.description || "")
       .replace(/\s*\n\s*/g, " ")
       .trim()
+    row.find_type = classifyAlertFindType(embed, row)
     return [row]
   }
   const rows = []
   for (const f of fields) {
-    const row = { ...meta, item: f.name || "" }
+    const itemName = String(f.name || "")
+      .replace(/^VENDOR\s*•\s*/i, "")
+      .trim()
+    const row = { ...meta, item: itemName }
     Object.assign(row, parseFieldKeyValues(String(f.value || "")))
+    row.find_type = classifyAlertFindType(embed, row)
     for (const { label, url } of extractMarkdownLinks(String(f.value || ""))) {
       const col = linkLabelToColumnKey(label)
       if (col) row[col] = url
@@ -733,11 +776,17 @@ function getAllUnifiedSheetRows() {
         : 0
     const per = buildSpreadsheetRowsForEmbed(embed)
     for (const r of per) {
-      rows.push({
+      const normalized = {
         ...r,
         time: timeStr,
         __ts: tsNum,
-      })
+      }
+      if (
+        !alertsFindTypeFilter ||
+        normalized.find_type === alertsFindTypeFilter
+      ) {
+        rows.push(normalized)
+      }
     }
   }
   return rows
@@ -1555,6 +1604,7 @@ function redrawAlertsStream() {
   const query = alertsStreamSearchRaw.trim().toLowerCase()
   const frag = document.createDocumentFragment()
   for (const { embed } of alertEmbedHistory) {
+    if (!embedMatchesFindType(embed, alertsFindTypeFilter)) continue
     if (!embedMatchesAlertsSearch(embed, query)) continue
     frag.appendChild(buildAlertElement(embed, alertsViewMode))
   }
@@ -1626,6 +1676,17 @@ function appendAlertEmbed(embed) {
     stream.scrollHeight - stream.scrollTop - stream.clientHeight < 140
 
   alertEmbedHistory.push({ embed })
+  captureVendoringResults(embed)
+
+  const hasVendorProfit = (
+    Array.isArray(embed.fields) ? embed.fields : []
+  ).some((field) =>
+    String(field?.value || "").includes("`total_profit_copper:")
+  )
+  if (hasVendorProfit && !unifiedSheetState.sortCol) {
+    unifiedSheetState.sortCol = "total_profit_copper"
+    unifiedSheetState.sortDir = "desc"
+  }
 
   const cap = getMaxInAppAlerts()
   if (alertsViewMode === "sheet") {
@@ -1640,7 +1701,9 @@ function appendAlertEmbed(embed) {
     if (dash) refreshUnifiedSheetTable(dash)
   } else {
     const normalizedQuery = alertsStreamSearchRaw.trim().toLowerCase()
-    const matchesSearch = embedMatchesAlertsSearch(embed, normalizedQuery)
+    const matchesSearch =
+      embedMatchesFindType(embed, alertsFindTypeFilter) &&
+      embedMatchesAlertsSearch(embed, normalizedQuery)
     if (alertEmbedHistory.length > cap) {
       while (alertEmbedHistory.length > cap) {
         alertEmbedHistory.shift()
@@ -1690,19 +1753,20 @@ function getElement(id) {
 const WOW_DISCORD_CONSENT =
   "I have gone to discord and asked the devs about this api and i know it only updates once per hour and will not spam the api like an idiot and there is no point in making more than one request per hour and i will not make request for one item at a time i know many apis support calling multiple items at once"
 
-// Keep in sync with root package.json version (avoid IPC on every Saddlebag request — was causing UI jitter)
-const SADDLEBAG_USER_AGENT = "AzerothAuctionAssassin/2.2.1"
+let appVersion = "unknown"
 
 function saddlebagFetchHeaders(base = {}) {
-  return { ...base, "User-Agent": SADDLEBAG_USER_AGENT }
+  return { ...base, "User-Agent": `AzerothAuctionAssassin/${appVersion}` }
 }
 
 const state = {
   megaData: {},
   desiredItems: {},
+  alertScenarios: [],
   ilvlList: [],
   petIlvlList: [],
   realmLists: {},
+  realmUpdates: {},
   processRunning: false,
 }
 
@@ -1710,6 +1774,7 @@ let alertAudioCtx = null
 let alertAudioEl = null
 let alertAudioSrc = ""
 let lastAlertSoundAt = 0
+let startupRealmCheckRequested = false
 
 function isAlertSoundEnabled() {
   return Boolean(state.megaData?.ALERT_SOUND_ENABLED)
@@ -1845,6 +1910,7 @@ const processState = getElement("process-state")
 const saveSettingsBtn = getElement("save-settings-btn")
 const reloadBtn = getElement("reload-btn")
 const debugScanBtn = getElement("debug-scan-btn")
+const vendorScanBtn = getElement("vendor-scan-btn")
 const startBtn = getElement("start-btn")
 const stopBtn = getElement("stop-btn")
 const backBtn = getElement("back-btn")
@@ -1867,6 +1933,75 @@ const realmFilterInput = getElement("realm-filter-input")
 const resetRealmBtn = getElement("reset-realm-btn")
 const removeRealmBtn = getElement("remove-realm-btn")
 const removeAllRealmsBtn = getElement("remove-all-realms-btn")
+const reloadRealmBtn = getElement("reload-realm-btn")
+const realmLookupStatus = getElement("realm-lookup-status")
+const realmUpdatesBody = getElement("realm-updates-body")
+const realmUpdatesEmpty = getElement("realm-updates-empty")
+const realmUpdatesSummary = getElement("realm-updates-summary")
+const refreshRealmUpdatesBtn = getElement("refresh-realm-updates-btn")
+const vendoringResultsBody = getElement("vendoring-results-body")
+const vendoringResultsEmpty = getElement("vendoring-results-empty")
+const vendoringSummary = getElement("vendoring-summary")
+const selectAllVendoringResults = getElement("select-all-vendoring-results")
+const copyAuctionatorListBtn = getElement("copy-auctionator-list-btn")
+const vendoringNameFilter = getElement("vendoring-name-filter")
+const vendoringRealmFilter = getElement("vendoring-realm-filter")
+const marketDealForm = getElement("market-deal-form")
+const marketDealScanBtn = getElement("market-deal-scan-btn")
+const marketItemListScanBtn = getElement("market-item-list-scan-btn")
+const marketPetListScanBtn = getElement("market-pet-list-scan-btn")
+const marketMinDiscount = getElement("market-min-discount")
+const marketMinProfitGold = getElement("market-min-profit-gold")
+const marketMinSaleRate = getElement("market-min-sale-rate")
+const marketMaxBuyoutGold = getElement("market-max-buyout-gold")
+const marketResultLimit = getElement("market-result-limit")
+const marketScanStatus = getElement("market-scan-status")
+const marketScanSummary = getElement("market-scan-summary")
+const marketMethodNote = getElement("market-method-note")
+const marketResultsHead = getElement("market-results-head")
+const marketResultsBody = getElement("market-results-body")
+const marketResultsEmpty = getElement("market-results-empty")
+const marketWorkspaceTabs = Array.from(
+  document.querySelectorAll(".market-workspace-tab")
+)
+const marketWorkspacePanels = Array.from(
+  document.querySelectorAll("[data-market-panel-content]")
+)
+const marketBrowseForm = getElement("market-browse-form")
+const marketBrowseQuery = getElement("market-browse-query")
+const marketItemClass = getElement("market-item-class")
+const marketItemSubclass = getElement("market-item-subclass")
+const marketBrowseLimit = getElement("market-browse-limit")
+const marketBrowseStatus = getElement("market-browse-status")
+const marketBrowseResults = getElement("market-browse-results")
+const marketBrowseEmpty = getElement("market-browse-empty")
+const marketRefreshTypes = getElement("market-refresh-types")
+const marketDashboardForm = getElement("market-dashboard-form")
+const marketDashboardItemId = getElement("market-dashboard-item-id")
+const marketDashboardStatus = getElement("market-dashboard-status")
+const marketDashboardContent = getElement("market-dashboard-content")
+const marketDashboardTitle = getElement("market-dashboard-title")
+const marketDashboardCategory = getElement("market-dashboard-category")
+const marketDashboardWowhead = getElement("market-dashboard-wowhead")
+const marketDashboardWindows = getElement("market-dashboard-windows")
+const marketDashboardRealms = getElement("market-dashboard-realms")
+const marketDashboardWeekdays = getElement("market-dashboard-weekdays")
+const marketSalesInsights = getElement("market-sales-insights")
+const alertScenarioForm = getElement("alert-scenario-form")
+const alertScenarioId = getElement("alert-scenario-id")
+const alertScenarioName = getElement("alert-scenario-name")
+const alertScenarioType = getElement("alert-scenario-type")
+const alertScenarioDiscount = getElement("alert-scenario-discount")
+const alertScenarioProfit = getElement("alert-scenario-profit")
+const alertScenarioSaleRate = getElement("alert-scenario-sale-rate")
+const alertScenarioMaxBuyout = getElement("alert-scenario-max-buyout")
+const alertScenarioVendorUnit = getElement("alert-scenario-vendor-unit")
+const alertScenarioVendorRealm = getElement("alert-scenario-vendor-realm")
+const alertScenarioOverrides = getElement("alert-scenario-overrides")
+const alertScenarioEnabled = getElement("alert-scenario-enabled")
+const alertScenarioCancel = getElement("alert-scenario-cancel")
+const alertScenarioStatus = getElement("alert-scenario-status")
+const alertScenarioList = getElement("alert-scenario-list")
 const restoreBackupBtn = getElement("restore-backup-btn")
 const restoreBackupItemsBtn = getElement("restore-backup-items-btn")
 const restoreBackupIlvlBtn = getElement("restore-backup-ilvl-btn")
@@ -1933,6 +2068,15 @@ function syncAlertSoundControlsFromData(data) {
 
 let itemSearchCache = null
 let itemSearchLoading = false
+let marketScanData = null
+let marketScanMode = "deals"
+let marketSort = { key: "", direction: "desc" }
+let marketFilters = {}
+let marketBrowseData = null
+let marketBrowseSort = { key: "itemName", direction: "asc" }
+let continuousAlertCycleRunning = false
+const continuousMarketFindingsSeen = new Set()
+const continuousVendorFindingsSeen = new Set()
 let petSearchCache = null
 let petSearchLoading = false
 
@@ -2061,6 +2205,7 @@ function setRunning(running) {
     : "rgba(128,255,234,0.1)"
   startBtn.disabled = running
   if (debugScanBtn) debugScanBtn.disabled = running
+  if (vendorScanBtn) vendorScanBtn.disabled = running
   stopBtn.disabled = !running
 }
 
@@ -2076,6 +2221,15 @@ function showView(view) {
   if (view === "alerts") {
     redrawAlertsStream()
     refreshAlertsViewToggleButtons()
+  }
+  if (view === "realms") {
+    renderRealmList()
+    renderRealmUpdates()
+  }
+  if (view === "vendoring") renderVendoringResults()
+  if (view === "market") {
+    renderMarketScanResults()
+    fetchItemNames().then(() => renderMarketScanResults())
   }
   // Initialize exclude breeds dropdown when pet-ilvl view is shown
   if (view === "pet-ilvl") {
@@ -2093,6 +2247,126 @@ function showView(view) {
       }
     }, 50)
   }
+}
+
+function setupSettingsTabs() {
+  if (!megaForm || megaForm.dataset.tabsReady === "true") return
+  megaForm.dataset.tabsReady = "true"
+  const definitions = {
+    account: {
+      title: "Account & Data",
+      description: "Blizzard access, region, faction, and local storage.",
+    },
+    scans: {
+      title: "Scan Rules",
+      description: "What AAA looks for and the minimum values worth showing.",
+    },
+    notifications: {
+      title: "Notifications",
+      description:
+        "Where alerts are delivered and how they get your attention.",
+    },
+    advanced: {
+      title: "Advanced",
+      description:
+        "Timing, performance, compatibility, and diagnostic behavior.",
+    },
+  }
+  const panels = {}
+  for (const [key, definition] of Object.entries(definitions)) {
+    const panel = document.createElement("section")
+    panel.className = "settings-panel form-grid"
+    panel.dataset.settingsPanel = key
+    panel.hidden = key !== "account"
+    const heading = document.createElement("div")
+    heading.className = "settings-panel-heading"
+    const title = document.createElement("h3")
+    title.textContent = definition.title
+    const description = document.createElement("p")
+    description.className = "muted"
+    description.textContent = definition.description
+    heading.appendChild(title)
+    heading.appendChild(description)
+    panel.appendChild(heading)
+    panels[key] = panel
+  }
+
+  const accountNames = new Set([
+    "WOW_CLIENT_ID",
+    "WOW_CLIENT_SECRET",
+    "WOW_REGION",
+    "FACTION",
+  ])
+  const scanNames = new Set([
+    "DISCOUNT_PERCENT",
+    "TOKEN_PRICE",
+    "MIN_VENDOR_PROFIT_GOLD",
+    "MIN_VENDOR_TOTAL_PROFIT_GOLD",
+    "RUN_SCAN_ON_OPEN",
+    "AUTO_REFRESH_MARKET_DATA",
+    "MARKET_SCAN_ALERTS_ENABLED",
+    "VENDOR_SNIPES_ENABLED",
+    "SHOW_BID_PRICES",
+  ])
+  const notificationNames = new Set([
+    "MEGA_WEBHOOK_URL",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "MAX_IN_APP_ALERTS",
+    "MAX_TELEGRAM_MESSAGES_PER_30_SECONDS",
+    "DISCORD_ALERTS_ENABLED",
+    "TELEGRAM_ALERTS_ENABLED",
+    "IN_APP_ALERTS_ENABLED",
+    "ALERT_SOUND_ENABLED",
+  ])
+
+  const destinationFor = (element) => {
+    if (
+      element.querySelector?.("#data-dir-input") ||
+      element.querySelector?.('[name="WOW_CLIENT_ID"]') ||
+      element.querySelector?.('[name="WOW_CLIENT_SECRET"]')
+    ) {
+      return "account"
+    }
+    if (element.classList?.contains("alert-sound-panel")) {
+      return "notifications"
+    }
+    const field = element.querySelector?.("[name]")
+    const name = field?.name || ""
+    if (accountNames.has(name)) return "account"
+    if (scanNames.has(name)) return "scans"
+    if (notificationNames.has(name)) return "notifications"
+    return "advanced"
+  }
+
+  const originalChildren = Array.from(megaForm.children)
+  for (const element of originalChildren) {
+    if (element.classList?.contains("toggles")) {
+      for (const toggle of Array.from(element.children)) {
+        toggle.classList.add("settings-toggle")
+        panels[destinationFor(toggle)].appendChild(toggle)
+      }
+      element.remove()
+    } else {
+      panels[destinationFor(element)].appendChild(element)
+    }
+  }
+  Object.values(panels).forEach((panel) => megaForm.appendChild(panel))
+
+  const tabs = Array.from(document.querySelectorAll("[data-settings-tab]"))
+  const activate = (key) => {
+    tabs.forEach((tab) => {
+      const active = tab.dataset.settingsTab === key
+      tab.classList.toggle("active", active)
+      tab.setAttribute("aria-selected", active ? "true" : "false")
+    })
+    Object.values(panels).forEach((panel) => {
+      panel.hidden = panel.dataset.settingsPanel !== key
+    })
+  }
+  tabs.forEach((tab) =>
+    tab.addEventListener("click", () => activate(tab.dataset.settingsTab))
+  )
 }
 
 function parseNums(text) {
@@ -2758,6 +3032,79 @@ async function handleCopyPBSPetIlvl(btn) {
   flashButton(btn, "Copied!")
 }
 
+function splitCopper(totalCopper) {
+  const total = Math.max(0, Math.trunc(Number(totalCopper) || 0))
+  return {
+    gold: Math.floor(total / 10000),
+    silver: Math.floor((total % 10000) / 100),
+    copper: total % 100,
+  }
+}
+
+function renderMoneyInputs(prefix, totalCopper) {
+  const parts = splitCopper(totalCopper)
+  const gold = megaForm.elements[`${prefix}_GOLD`]
+  const silver = megaForm.elements[`${prefix}_SILVER`]
+  const copper = megaForm.elements[`${prefix}_COPPER_PART`]
+  if (gold) gold.value = String(parts.gold)
+  if (silver) silver.value = String(parts.silver)
+  if (copper) copper.value = String(parts.copper)
+}
+
+function readMoneyInputs(prefix) {
+  const gold = Number(megaForm.elements[`${prefix}_GOLD`]?.value || 0)
+  const silver = Number(megaForm.elements[`${prefix}_SILVER`]?.value || 0)
+  const copper = Number(megaForm.elements[`${prefix}_COPPER_PART`]?.value || 0)
+  return gold * 10000 + silver * 100 + copper
+}
+
+function renderMarketAlertInputs(data) {
+  if (marketMinDiscount) {
+    marketMinDiscount.value = String(
+      data.MARKET_SCAN_MIN_DISCOUNT_PERCENT ?? 20
+    )
+  }
+  if (marketMinProfitGold) {
+    marketMinProfitGold.value = String(
+      Math.max(0, Number(data.MARKET_SCAN_MIN_PROFIT_COPPER ?? 1000000)) / 10000
+    )
+  }
+  if (marketMinSaleRate) {
+    marketMinSaleRate.value = String(
+      data.MARKET_SCAN_MIN_SALE_RATE_PERCENT ?? 1
+    )
+  }
+  if (marketMaxBuyoutGold) {
+    marketMaxBuyoutGold.value = String(
+      Math.max(0, Number(data.MARKET_SCAN_MAX_BUYOUT_COPPER ?? 0)) / 10000
+    )
+  }
+  if (marketResultLimit) {
+    marketResultLimit.value = String(data.MARKET_SCAN_RESULT_LIMIT ?? 200)
+  }
+}
+
+function readMarketAlertInputs(out) {
+  out.MARKET_SCAN_MIN_DISCOUNT_PERCENT = Math.max(
+    0,
+    Number(marketMinDiscount?.value || 0)
+  )
+  out.MARKET_SCAN_MIN_PROFIT_COPPER = Math.round(
+    Math.max(0, Number(marketMinProfitGold?.value || 0)) * 10000
+  )
+  out.MARKET_SCAN_MIN_SALE_RATE_PERCENT = Math.max(
+    0,
+    Number(marketMinSaleRate?.value || 0)
+  )
+  out.MARKET_SCAN_MAX_BUYOUT_COPPER = Math.round(
+    Math.max(0, Number(marketMaxBuyoutGold?.value || 0)) * 10000
+  )
+  out.MARKET_SCAN_RESULT_LIMIT = Math.max(
+    1,
+    Math.trunc(Number(marketResultLimit?.value || 200))
+  )
+}
+
 function renderMegaForm(data) {
   // Iterate over all form elements, not just FormData entries
   // This ensures all checkboxes are set, even if they're unchecked
@@ -2797,6 +3144,12 @@ function renderMegaForm(data) {
       }
     }
   }
+  renderMoneyInputs("MIN_VENDOR_PROFIT", data.MIN_VENDOR_PROFIT_COPPER)
+  renderMoneyInputs(
+    "MIN_VENDOR_TOTAL_PROFIT",
+    data.MIN_VENDOR_TOTAL_PROFIT_COPPER
+  )
+  renderMarketAlertInputs(data)
   // Handle extra alerts checkboxes separately
   renderExtraAlerts(data.EXTRA_ALERTS || "")
   syncAlertSoundControlsFromData(data)
@@ -2819,6 +3172,15 @@ function readMegaForm() {
   }
   // Handle extra alerts checkboxes separately
   out.EXTRA_ALERTS = readExtraAlerts()
+  out.MIN_VENDOR_PROFIT_COPPER = readMoneyInputs("MIN_VENDOR_PROFIT")
+  out.MIN_VENDOR_TOTAL_PROFIT_COPPER = readMoneyInputs(
+    "MIN_VENDOR_TOTAL_PROFIT"
+  )
+  readMarketAlertInputs(out)
+  for (const suffix of ["GOLD", "SILVER", "COPPER_PART"]) {
+    delete out[`MIN_VENDOR_PROFIT_${suffix}`]
+    delete out[`MIN_VENDOR_TOTAL_PROFIT_${suffix}`]
+  }
   return out
 }
 
@@ -3344,7 +3706,9 @@ function formatLocalLogMessage(message) {
   const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(
     now.getDate()
   )} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
-  const lines = String(message ?? "").replace(/\r/g, "").split("\n")
+  const lines = String(message ?? "")
+    .replace(/\r/g, "")
+    .split("\n")
   const formatted = lines
     .filter((entry) => entry.length > 0)
     .map((entry) => `[${timestamp}] ${entry}`)
@@ -3370,13 +3734,19 @@ async function loadState() {
   const payload = await window.aaa.loadState()
   state.megaData = payload.megaData || {}
   state.desiredItems = payload.desiredItems || {}
+  state.alertScenarios = Array.isArray(payload.alertScenarios)
+    ? payload.alertScenarios
+    : []
   state.ilvlList = payload.ilvlList || []
   state.petIlvlList = payload.petIlvlList || []
+  state.realmUpdates = payload.realmUpdates || {}
   setRunning(Boolean(payload.processRunning))
   renderMegaForm(state.megaData)
   renderItemList()
   renderIlvlRules()
   renderPetIlvlRules()
+  renderRealmUpdates()
+  renderAlertScenarios()
   await loadRealmLists()
   await loadDataDir()
   await loadZoomLevel()
@@ -3397,6 +3767,28 @@ async function loadState() {
   })
 
   trimAlertEmbedHistoryToLimit()
+
+  const runScanOnOpen = Boolean(state.megaData?.RUN_SCAN_ON_OPEN ?? true)
+  const shouldRunStartupScan =
+    runScanOnOpen && !startupRealmCheckRequested && !state.processRunning
+  if (!startupRealmCheckRequested) {
+    startupRealmCheckRequested = true
+  }
+  if (shouldRunStartupScan) {
+    const clientId = String(state.megaData?.WOW_CLIENT_ID || "").trim()
+    const clientSecret = String(state.megaData?.WOW_CLIENT_SECRET || "").trim()
+    const region = state.megaData?.WOW_REGION || "EU"
+    const hasRealms = Object.keys(state.realmLists[region] || {}).length > 0
+    if (clientId && clientSecret && hasRealms) {
+      const result = await window.aaa.runStartupRealmCheck()
+      if (result?.started) {
+        setRunning(true)
+        appendLog("Automatic startup realm dump check started\n")
+      } else if (result?.error) {
+        appendLog(`Startup realm check failed: ${result.error}\n`)
+      }
+    }
+  }
 }
 
 async function loadDataDir() {
@@ -3716,14 +4108,14 @@ async function handlePetSearch() {
   renderPetSearchResults(matches)
 }
 
-async function saveMegaData(skipValidation = false) {
+async function saveMegaData(skipValidation = false, options = {}) {
   const data = readMegaForm()
 
   if (!skipValidation) {
     const discordOn = Boolean(data.DISCORD_ALERTS_ENABLED)
     const telegramOn = Boolean(data.TELEGRAM_ALERTS_ENABLED)
     const inAppOn = Boolean(data.IN_APP_ALERTS_ENABLED)
-    if (!discordOn && !telegramOn && !inAppOn) {
+    if (!options.vendorOnly && !discordOn && !telegramOn && !inAppOn) {
       showToast(
         "Enable at least one: Send alerts to Discord, Send alerts to Telegram, or Show alerts in the app.",
         "error"
@@ -3865,6 +4257,16 @@ async function saveMegaData(skipValidation = false) {
         field: megaForm.ALERT_SOUND_VOLUME,
         label: "Alert sound volume",
       },
+      MIN_VENDOR_PROFIT_COPPER: {
+        value: data.MIN_VENDOR_PROFIT_COPPER,
+        field: megaForm.MIN_VENDOR_PROFIT_GOLD,
+        label: "Minimum vendor profit per item",
+      },
+      MIN_VENDOR_TOTAL_PROFIT_COPPER: {
+        value: data.MIN_VENDOR_TOTAL_PROFIT_COPPER,
+        field: megaForm.MIN_VENDOR_TOTAL_PROFIT_GOLD,
+        label: "Minimum total vendor profit per realm",
+      },
     }
 
     for (const [key, { value, field, label }] of Object.entries(
@@ -3892,6 +4294,44 @@ async function saveMegaData(skipValidation = false) {
       const errorMsg = "Discount vs Average must be between 1 and 99."
       showToast(errorMsg, "error")
       megaForm.DISCOUNT_PERCENT.focus()
+      return false
+    }
+
+    const marketDiscount = Number(data.MARKET_SCAN_MIN_DISCOUNT_PERCENT)
+    if (marketDiscount < 0 || marketDiscount > 99) {
+      showToast("Market minimum discount must be from 0% to 99%.", "error")
+      marketMinDiscount?.focus()
+      return false
+    }
+    const marketSaleRate = Number(data.MARKET_SCAN_MIN_SALE_RATE_PERCENT)
+    if (marketSaleRate < 0 || marketSaleRate > 100) {
+      showToast("Market minimum sale rate must be from 0% to 100%.", "error")
+      marketMinSaleRate?.focus()
+      return false
+    }
+    if (
+      !Number.isSafeInteger(data.MARKET_SCAN_MIN_PROFIT_COPPER) ||
+      data.MARKET_SCAN_MIN_PROFIT_COPPER < 0
+    ) {
+      showToast("Market minimum profit must be zero or more.", "error")
+      marketMinProfitGold?.focus()
+      return false
+    }
+    if (
+      !Number.isSafeInteger(data.MARKET_SCAN_MAX_BUYOUT_COPPER) ||
+      data.MARKET_SCAN_MAX_BUYOUT_COPPER < 0
+    ) {
+      showToast("Market maximum buyout must be zero or more.", "error")
+      marketMaxBuyoutGold?.focus()
+      return false
+    }
+    if (
+      !Number.isInteger(data.MARKET_SCAN_RESULT_LIMIT) ||
+      data.MARKET_SCAN_RESULT_LIMIT < 1 ||
+      data.MARKET_SCAN_RESULT_LIMIT > 1000
+    ) {
+      showToast("Market maximum results must be from 1 to 1,000.", "error")
+      marketResultLimit?.focus()
       return false
     }
 
@@ -3923,6 +4363,34 @@ async function saveMegaData(skipValidation = false) {
       showToast("Alert sound volume must be an integer from 1 to 100.", "error")
       megaForm.ALERT_SOUND_VOLUME?.focus()
       return false
+    }
+
+    const moneyParts = [
+      ["MIN_VENDOR_PROFIT", "Minimum vendor profit per item"],
+      ["MIN_VENDOR_TOTAL_PROFIT", "Minimum total vendor profit per realm"],
+    ]
+    for (const [prefix, label] of moneyParts) {
+      const gold = Number(megaForm.elements[`${prefix}_GOLD`]?.value)
+      const silver = Number(megaForm.elements[`${prefix}_SILVER`]?.value)
+      const copper = Number(megaForm.elements[`${prefix}_COPPER_PART`]?.value)
+      if (
+        !Number.isSafeInteger(gold) ||
+        gold < 0 ||
+        !Number.isInteger(silver) ||
+        silver < 0 ||
+        silver > 99 ||
+        !Number.isInteger(copper) ||
+        copper < 0 ||
+        copper > 99 ||
+        !Number.isSafeInteger(data[`${prefix}_COPPER`])
+      ) {
+        showToast(
+          `${label} must use whole numbers (silver/copper 0–99).`,
+          "error"
+        )
+        megaForm.elements[`${prefix}_GOLD`]?.focus()
+        return false
+      }
     }
   }
 
@@ -4537,8 +5005,8 @@ async function ensureRealmListForRun() {
   return true
 }
 
-async function launchAlertRun(run) {
-  const saved = await saveMegaData()
+async function launchAlertRun(run, options = {}) {
+  const saved = await saveMegaData(false, options)
   if (!saved) return false
   if (!(await ensureRealmListForRun())) return false
 
@@ -4564,6 +5032,22 @@ debugScanBtn?.addEventListener("click", async () => {
   if (started) {
     showToast(
       "Debug scan started. It will stop automatically after one pass.",
+      "success"
+    )
+  }
+})
+
+vendorScanBtn?.addEventListener("click", async () => {
+  vendoringResults.clear()
+  selectedVendoringResults.clear()
+  renderVendoringResults()
+  const started = await launchAlertRun(() => window.aaa.runVendorScan(), {
+    vendorOnly: true,
+  })
+  if (started) {
+    showView("vendoring")
+    showToast(
+      "Vendor-only scan started in AAA with Telegram notifications off. It will stop automatically after one pass.",
       "success"
     )
   }
@@ -4618,8 +5102,1833 @@ petIlvlSearchInput.addEventListener("input", async () => {
 itemSearchInput.addEventListener("focus", () => fetchItemNames())
 ilvlSearchInput.addEventListener("focus", () => fetchItemNames())
 petIlvlSearchInput.addEventListener("focus", () => fetchPetNames())
+marketDealForm?.addEventListener("submit", (event) => {
+  event.preventDefault()
+  runMarketDealScan()
+})
+marketItemListScanBtn?.addEventListener("click", () => {
+  runMarketShoppingListScan("items")
+})
+marketPetListScanBtn?.addEventListener("click", () => {
+  runMarketShoppingListScan("pets")
+})
+marketWorkspaceTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    showMarketWorkspacePanel(tab.dataset.marketPanel)
+    if (tab.dataset.marketPanel === "browse" && !marketBrowseData) {
+      runMarketBrowse()
+    }
+  })
+})
+marketBrowseForm?.addEventListener("submit", (event) => {
+  event.preventDefault()
+  runMarketBrowse()
+})
+marketRefreshTypes?.addEventListener("click", refreshVisibleMarketTypes)
+document.querySelectorAll("[data-market-browse-sort]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const key = button.dataset.marketBrowseSort
+    marketBrowseSort = {
+      key,
+      direction:
+        marketBrowseSort.key === key && marketBrowseSort.direction === "asc"
+          ? "desc"
+          : "asc",
+    }
+    if (marketBrowseData) renderMarketBrowseResults(marketBrowseData)
+  })
+})
+marketItemClass?.addEventListener("change", () => {
+  populateMarketSubclassFilters()
+})
+marketDashboardForm?.addEventListener("submit", (event) => {
+  event.preventDefault()
+  runMarketDashboard()
+})
+alertScenarioType?.addEventListener("change", syncAlertScenarioFieldVisibility)
+alertScenarioCancel?.addEventListener("click", resetAlertScenarioForm)
+alertScenarioForm?.addEventListener("submit", async (event) => {
+  event.preventDefault()
+  try {
+    const id = String(alertScenarioId?.value || "").trim()
+    const scenario = {
+      id,
+      name: String(alertScenarioName?.value || "").trim(),
+      type: alertScenarioType?.value || "market",
+      enabled: Boolean(alertScenarioEnabled?.checked),
+      minDiscountPercent: Number(alertScenarioDiscount?.value || 0),
+      minProfitCopper:
+        Math.max(0, Number(alertScenarioProfit?.value || 0)) * 10000,
+      minSaleRate: Math.max(0, Number(alertScenarioSaleRate?.value || 0)) / 100,
+      maxBuyoutCopper:
+        Math.max(0, Number(alertScenarioMaxBuyout?.value || 0)) * 10000,
+      minVendorUnitProfitCopper:
+        Math.max(0, Number(alertScenarioVendorUnit?.value || 0)) * 10000,
+      minVendorRealmProfitCopper:
+        Math.max(0, Number(alertScenarioVendorRealm?.value || 0)) * 10000,
+      itemDiscountOverrides: parseScenarioOverrides(
+        alertScenarioOverrides?.value
+      ),
+    }
+    const scenarios = id
+      ? state.alertScenarios.map((entry) =>
+          entry.id === id ? scenario : entry
+        )
+      : [...state.alertScenarios, scenario]
+    await saveAlertScenarios(scenarios, `${scenario.name} saved.`)
+    resetAlertScenarioForm()
+  } catch (error) {
+    if (alertScenarioStatus) {
+      alertScenarioStatus.textContent = `Could not save scenario: ${
+        error.message || error
+      }`
+    }
+  }
+})
 
 // Realm list functions
+function formatRealmUpdateDate(value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return "Unknown"
+  return date.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+  })
+}
+
+function formatRealmUpdateAge(value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return "Unknown"
+  const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000))
+  if (seconds < 60) return `${seconds}s ago`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 48) return `${hours}h ${minutes % 60}m ago`
+  const days = Math.floor(hours / 24)
+  return `${days}d ${hours % 24}h ago`
+}
+
+function formatMarketCopper(value) {
+  const amount = Math.max(0, Math.trunc(Number(value) || 0))
+  if (!amount) return "—"
+  const { gold, silver, copper } = splitCopper(amount)
+  return `${gold.toLocaleString()}g ${silver}s ${copper}c`
+}
+
+function formatMarketPercent(value) {
+  const rate = Number(value)
+  if (!Number.isFinite(rate)) return "—"
+  const percent = rate * 100
+  const decimals = percent >= 10 ? 1 : 2
+  return `${percent.toFixed(decimals).replace(/\.0+$/, "")}%`
+}
+
+function wowheadItemUrl(itemId) {
+  const id = Number(itemId)
+  return Number.isInteger(id) && id > 0
+    ? `https://www.wowhead.com/item=${id}`
+    : ""
+}
+
+function marketDataItemUrl(itemId) {
+  const id = Number(itemId)
+  return Number.isInteger(id) && id > 0
+    ? `https://saddlebagexchange.com/wow/item-data/${id}`
+    : ""
+}
+
+function compactItemLinks(itemId) {
+  const wowhead = wowheadItemUrl(itemId)
+  const marketData = marketDataItemUrl(itemId)
+  return [
+    wowhead ? `[Wowhead](${wowhead})` : "",
+    marketData ? `[Market data](${marketData})` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
+}
+
+function appendMarketCell(row, value, detail = "", href = "") {
+  const cell = document.createElement("td")
+  const main = document.createElement(href ? "a" : "span")
+  main.textContent = String(value)
+  if (href) {
+    main.className = "market-item-link"
+    main.href = href
+    main.target = "_blank"
+    main.rel = "noopener noreferrer"
+  }
+  cell.appendChild(main)
+  if (detail) {
+    const secondary = document.createElement("span")
+    secondary.className = "market-cell-detail"
+    secondary.textContent = String(detail)
+    cell.appendChild(secondary)
+  }
+  row.appendChild(cell)
+  return cell
+}
+
+function marketRealmNames(value) {
+  return Array.isArray(value) && value.length
+    ? value.join(", ")
+    : "Unknown realm"
+}
+
+function resolvedMarketItemName(row) {
+  const supplied = String(row?.itemName || "").trim()
+  const isPlaceholder = !supplied || /^Item\s+\d+$/i.test(supplied)
+  return isPlaceholder
+    ? itemNameMap[String(row?.itemId)] || supplied || `Item ${row?.itemId}`
+    : supplied
+}
+
+function resolvedMarketPetName(row) {
+  return (
+    String(row?.petName || "").trim() ||
+    petNameMap[String(row?.petId)] ||
+    `Pet ${row?.petId}`
+  )
+}
+
+function marketCell(main, detail = "", href = "") {
+  return { main, detail, href }
+}
+
+function showMarketWorkspacePanel(name) {
+  for (const tab of marketWorkspaceTabs) {
+    const active = tab.dataset.marketPanel === name
+    tab.classList.toggle("active", active)
+    tab.setAttribute("aria-selected", String(active))
+  }
+  for (const panel of marketWorkspacePanels) {
+    panel.hidden = panel.dataset.marketPanelContent !== name
+  }
+}
+
+function populateMarketClassFilters(filters = []) {
+  if (!marketItemClass || !marketItemSubclass) return
+  const selectedClass = marketItemClass.value
+  marketItemClass.innerHTML = '<option value="">All item types</option>'
+  for (const itemClass of filters) {
+    const option = document.createElement("option")
+    option.value = String(itemClass.id)
+    option.textContent = itemClass.name
+    marketItemClass.appendChild(option)
+  }
+  if (filters.some((itemClass) => String(itemClass.id) === selectedClass)) {
+    marketItemClass.value = selectedClass
+  }
+  populateMarketSubclassFilters(filters)
+}
+
+function populateMarketSubclassFilters(
+  filters = marketBrowseData?.filters || []
+) {
+  if (!marketItemClass || !marketItemSubclass) return
+  const selected = marketItemSubclass.value
+  const itemClass = filters.find(
+    (entry) => String(entry.id) === marketItemClass.value
+  )
+  marketItemSubclass.innerHTML = '<option value="">All subtypes</option>'
+  for (const subtype of itemClass?.subtypes || []) {
+    const option = document.createElement("option")
+    option.value = String(subtype.id)
+    option.textContent = subtype.name
+    marketItemSubclass.appendChild(option)
+  }
+  marketItemSubclass.disabled = !itemClass
+  if (itemClass?.subtypes?.some((entry) => String(entry.id) === selected)) {
+    marketItemSubclass.value = selected
+  }
+}
+
+function openMarketDashboardForItem(itemId) {
+  if (marketDashboardItemId) marketDashboardItemId.value = String(itemId)
+  showMarketWorkspacePanel("dashboard")
+  runMarketDashboard(itemId)
+}
+
+function renderMarketBrowseResults(result) {
+  if (!marketBrowseResults || !marketBrowseEmpty || !marketBrowseStatus) return
+  marketBrowseResults.innerHTML = ""
+  const rows = Array.isArray(result?.rows) ? [...result.rows] : []
+  rows.sort((left, right) => {
+    const leftValue = left[marketBrowseSort.key]
+    const rightValue = right[marketBrowseSort.key]
+    const comparison =
+      typeof leftValue === "number" && typeof rightValue === "number"
+        ? leftValue - rightValue
+        : String(leftValue || "").localeCompare(String(rightValue || ""))
+    return marketBrowseSort.direction === "asc" ? comparison : -comparison
+  })
+  marketBrowseEmpty.style.display = rows.length ? "none" : "block"
+  marketBrowseEmpty.textContent = rows.length
+    ? ""
+    : "No current auctions match these filters."
+  for (const item of rows) {
+    const row = document.createElement("tr")
+    const nameCell = document.createElement("td")
+    const name = document.createElement("a")
+    name.className = "market-item-link"
+    name.textContent = resolvedMarketItemName(item)
+    name.href = wowheadItemUrl(item.itemId)
+    name.target = "_blank"
+    name.rel = "noopener noreferrer"
+    const dashboardButton = document.createElement("button")
+    dashboardButton.type = "button"
+    dashboardButton.className = "market-inline-action"
+    dashboardButton.textContent = "Dashboard"
+    dashboardButton.addEventListener("click", () =>
+      openMarketDashboardForItem(item.itemId)
+    )
+    const id = document.createElement("span")
+    id.className = "market-cell-detail"
+    id.textContent = `Item ID ${item.itemId}`
+    nameCell.append(name, id, dashboardButton)
+    row.appendChild(nameCell)
+    const values = [
+      item.className || "Unknown",
+      item.subclassName || "Unknown",
+      Number(item.realmCount || 0).toLocaleString(),
+      formatMarketCopper(item.low),
+      formatMarketCopper(item.mean),
+      formatMarketCopper(item.median),
+      formatMarketCopper(item.high),
+      marketRealmNames(item.bestRealm),
+    ]
+    for (const value of values) appendMarketCell(row, value)
+    marketBrowseResults.appendChild(row)
+  }
+  const coverage = result?.catalogCoverage || {}
+  marketBrowseStatus.textContent = `${Number(
+    result?.totalMatches || 0
+  ).toLocaleString()} matching items across ${Number(
+    result?.scannedRealms || 0
+  ).toLocaleString()} connected realms. ${Number(
+    coverage.classified || 0
+  ).toLocaleString()} of ${Number(
+    coverage.total || 0
+  ).toLocaleString()} current items have WoW type information.`
+}
+
+async function runMarketBrowse() {
+  if (!marketBrowseStatus) return
+  marketBrowseStatus.textContent = "Searching current retained auction results…"
+  try {
+    const query = String(marketBrowseQuery?.value || "").trim()
+    if (/^\d+$/.test(query)) {
+      await window.aaa.refreshItemMetadata({
+        region: state.megaData?.WOW_REGION || "EU",
+        itemId: Number(query),
+      })
+    }
+    const result = await window.aaa.browseCurrentMarket({
+      region: state.megaData?.WOW_REGION || "EU",
+      query,
+      classId: marketItemClass?.value || null,
+      subclassId: marketItemSubclass?.value || null,
+      limit: Number(marketBrowseLimit?.value || 500),
+    })
+    if (result?.error) throw new Error(result.error)
+    marketBrowseData = result
+    populateMarketClassFilters(result.filters)
+    renderMarketBrowseResults(result)
+    window.aaa
+      .captureMarketMetrics({
+        region: state.megaData?.WOW_REGION || "EU",
+        itemIds: (result.rows || []).map((item) => item.itemId),
+      })
+      .catch(() => {})
+  } catch (error) {
+    marketBrowseStatus.textContent = `Current-auction search failed: ${
+      error.message || error
+    }`
+  }
+}
+
+async function refreshVisibleMarketTypes() {
+  if (!marketBrowseData) await runMarketBrowse()
+  const itemIds = (marketBrowseData?.rows || [])
+    .filter((item) => item.classId == null)
+    .map((item) => item.itemId)
+    .slice(0, 100)
+  if (!itemIds.length) {
+    marketBrowseStatus.textContent =
+      "Every visible item already has type information."
+    return
+  }
+  marketRefreshTypes.disabled = true
+  marketBrowseStatus.textContent = `Updating WoW type information for ${itemIds.length} visible items…`
+  try {
+    const result = await window.aaa.refreshItemMetadataBatch({
+      region: state.megaData?.WOW_REGION || "EU",
+      itemIds,
+    })
+    if (result?.error) throw new Error(result.error)
+    await runMarketBrowse()
+    const failed = Number(result.errors?.length || 0)
+    if (failed) {
+      marketBrowseStatus.textContent += ` Blizzard did not return metadata for ${failed} item(s).`
+    }
+  } catch (error) {
+    marketBrowseStatus.textContent = `Item-type update failed: ${
+      error.message || error
+    }`
+  } finally {
+    marketRefreshTypes.disabled = false
+  }
+}
+
+function appendInsightMessage(container, title, detail) {
+  const entry = document.createElement("div")
+  entry.className = "market-insight-entry"
+  const strong = document.createElement("strong")
+  strong.textContent = title
+  const small = document.createElement("span")
+  small.textContent = detail
+  entry.append(strong, small)
+  container.appendChild(entry)
+}
+
+function renderMarketDashboard(dashboard, insights) {
+  if (
+    !marketDashboardContent ||
+    !marketDashboardWindows ||
+    !marketDashboardRealms ||
+    !marketDashboardWeekdays ||
+    !marketSalesInsights
+  ) {
+    return
+  }
+  marketDashboardContent.hidden = false
+  marketDashboardTitle.textContent = dashboard.itemName
+  marketDashboardCategory.textContent =
+    [dashboard.className, dashboard.subclassName]
+      .filter((value) => value && value !== "Unknown")
+      .join(" · ") || "Type not classified yet"
+  marketDashboardWowhead.href = wowheadItemUrl(dashboard.itemId)
+  marketDashboardWindows.innerHTML = ""
+  for (const windowRow of dashboard.windows || []) {
+    const row = document.createElement("tr")
+    for (const value of [
+      windowRow.label,
+      windowRow.average == null
+        ? "Collecting data"
+        : formatMarketCopper(windowRow.average),
+      windowRow.low == null ? "—" : formatMarketCopper(windowRow.low),
+      windowRow.high == null ? "—" : formatMarketCopper(windowRow.high),
+      Number(windowRow.samples || 0).toLocaleString(),
+    ]) {
+      appendMarketCell(row, value)
+    }
+    marketDashboardWindows.appendChild(row)
+  }
+  marketDashboardRealms.innerHTML = ""
+  for (const realm of dashboard.realms || []) {
+    const byLabel = Object.fromEntries(
+      (realm.windows || []).map((entry) => [entry.label, entry])
+    )
+    const row = document.createElement("tr")
+    const values = [
+      marketRealmNames(realm.realmNames),
+      byLabel["24 hours"]?.average == null
+        ? "Collecting data"
+        : formatMarketCopper(byLabel["24 hours"].average),
+      byLabel["7 days"]?.average == null
+        ? "—"
+        : formatMarketCopper(byLabel["7 days"].average),
+      byLabel["30 days"]?.average == null
+        ? "—"
+        : formatMarketCopper(byLabel["30 days"].average),
+      byLabel["90 days"]?.average == null
+        ? "—"
+        : formatMarketCopper(byLabel["90 days"].average),
+    ]
+    for (const value of values) appendMarketCell(row, value)
+    marketDashboardRealms.appendChild(row)
+  }
+  marketDashboardWeekdays.innerHTML = ""
+  const weekdays = Array.isArray(dashboard.topWeekdays)
+    ? dashboard.topWeekdays
+    : []
+  if (!weekdays.length) {
+    appendInsightMessage(
+      marketDashboardWeekdays,
+      "Collecting sales signals",
+      "AAA needs multiple hourly auction snapshots before it can infer likely sales by weekday."
+    )
+  } else {
+    weekdays.forEach((entry, index) =>
+      appendInsightMessage(
+        marketDashboardWeekdays,
+        `${index + 1}. ${entry.name}`,
+        `${Number(entry.quantity || 0).toLocaleString()} units across ${Number(
+          entry.likelySold || 0
+        ).toLocaleString()} likely sales`
+      )
+    )
+  }
+  marketSalesInsights.innerHTML = ""
+  const insightRows = Array.isArray(insights) ? insights.slice(0, 12) : []
+  if (!insightRows.length) {
+    appendInsightMessage(
+      marketSalesInsights,
+      "Collecting realm signals",
+      "Type-level results appear after AAA compares multiple auction snapshots."
+    )
+  } else {
+    for (const entry of insightRows) {
+      appendInsightMessage(
+        marketSalesInsights,
+        `${marketRealmNames(entry.realmNames)} — ${entry.typeName}`,
+        `${Number(entry.quantity || 0).toLocaleString()} likely units sold${
+          entry.saleRate == null
+            ? ""
+            : ` · ${formatMarketPercent(entry.saleRate)} resolved-listing rate`
+        }`
+      )
+    }
+  }
+}
+
+async function runMarketDashboard(rawItemId = marketDashboardItemId?.value) {
+  const itemId = Number(rawItemId)
+  if (!Number.isSafeInteger(itemId) || itemId <= 0) {
+    if (marketDashboardStatus) {
+      marketDashboardStatus.textContent = "Enter a valid item ID."
+    }
+    return
+  }
+  marketDashboardStatus.textContent = "Updating this item's dashboard…"
+  try {
+    const region = state.megaData?.WOW_REGION || "EU"
+    await window.aaa.refreshItemMetadata({ region, itemId })
+    const [dashboard, insights] = await Promise.all([
+      window.aaa.getMarketDashboard({ region, itemId }),
+      window.aaa.getMarketSalesInsights({ region }),
+    ])
+    if (dashboard?.error) throw new Error(dashboard.error)
+    if (insights?.error) throw new Error(insights.error)
+    renderMarketDashboard(dashboard, insights)
+    marketDashboardStatus.textContent = dashboard.firstSampleAt
+      ? `Tracking since ${new Date(
+          dashboard.firstSampleAt
+        ).toLocaleString()}. Latest sample: ${new Date(
+          dashboard.lastSampleAt
+        ).toLocaleString()}.`
+      : "This item is now tracked. Price windows will fill as fresh AH and TSM files arrive."
+  } catch (error) {
+    marketDashboardStatus.textContent = `Dashboard failed: ${
+      error.message || error
+    }`
+  }
+}
+
+function parseScenarioOverrides(value) {
+  const overrides = {}
+  for (const rawLine of String(value || "").split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const match = line.match(/^(\d+)\s*=\s*(\d+(?:\.\d+)?)$/)
+    if (!match) {
+      throw new Error(`Invalid item override: "${line}". Use itemID=discount.`)
+    }
+    const discount = Number(match[2])
+    if (discount < 0 || discount > 100) {
+      throw new Error(`Discount must be between 0 and 100: "${line}".`)
+    }
+    overrides[match[1]] = discount
+  }
+  return overrides
+}
+
+function resetAlertScenarioForm() {
+  alertScenarioForm?.reset()
+  if (alertScenarioId) alertScenarioId.value = ""
+  if (alertScenarioType) alertScenarioType.value = "market"
+  if (alertScenarioDiscount) alertScenarioDiscount.value = "50"
+  if (alertScenarioEnabled) alertScenarioEnabled.checked = true
+  syncAlertScenarioFieldVisibility()
+}
+
+function syncAlertScenarioFieldVisibility() {
+  const vendor = alertScenarioType?.value === "vendor"
+  const marketFields = [
+    alertScenarioDiscount,
+    alertScenarioProfit,
+    alertScenarioSaleRate,
+    alertScenarioMaxBuyout,
+    alertScenarioOverrides,
+  ]
+  const vendorFields = [alertScenarioVendorUnit, alertScenarioVendorRealm]
+  for (const input of marketFields)
+    input?.closest("label")?.toggleAttribute("hidden", vendor)
+  for (const input of vendorFields)
+    input?.closest("label")?.toggleAttribute("hidden", !vendor)
+}
+
+function editAlertScenario(scenario) {
+  alertScenarioId.value = scenario.id
+  alertScenarioName.value = scenario.name
+  alertScenarioType.value = scenario.type
+  alertScenarioDiscount.value = Number(scenario.minDiscountPercent || 0)
+  alertScenarioProfit.value = Number(scenario.minProfitCopper || 0) / 10000
+  alertScenarioSaleRate.value = Number(scenario.minSaleRate || 0) * 100
+  alertScenarioMaxBuyout.value = Number(scenario.maxBuyoutCopper || 0) / 10000
+  alertScenarioVendorUnit.value =
+    Number(scenario.minVendorUnitProfitCopper || 0) / 10000
+  alertScenarioVendorRealm.value =
+    Number(scenario.minVendorRealmProfitCopper || 0) / 10000
+  alertScenarioOverrides.value = Object.entries(
+    scenario.itemDiscountOverrides || {}
+  )
+    .map(([itemId, discount]) => `${itemId}=${discount}`)
+    .join("\n")
+  alertScenarioEnabled.checked = scenario.enabled !== false
+  syncAlertScenarioFieldVisibility()
+  alertScenarioName.focus()
+}
+
+async function saveAlertScenarios(scenarios, message) {
+  state.alertScenarios = await window.aaa.saveAlertScenarios(scenarios)
+  renderAlertScenarios()
+  if (alertScenarioStatus) alertScenarioStatus.textContent = message
+}
+
+function renderAlertScenarios() {
+  if (!alertScenarioList) return
+  alertScenarioList.innerHTML = ""
+  if (!state.alertScenarios.length) {
+    appendInsightMessage(
+      alertScenarioList,
+      "No alert scenarios saved",
+      "Create separate Market, Shopping List, and Vendor rules above."
+    )
+    return
+  }
+  for (const scenario of state.alertScenarios) {
+    const card = document.createElement("article")
+    card.className = "scenario-card"
+    const heading = document.createElement("div")
+    const title = document.createElement("strong")
+    title.textContent = scenario.name
+    const type = document.createElement("span")
+    type.className = "scenario-type"
+    type.textContent =
+      scenario.type === "shopping"
+        ? "Shopping List"
+        : scenario.type === "vendor"
+        ? "Vendoring"
+        : "Any Market item"
+    heading.append(title, type)
+    const details = document.createElement("p")
+    if (scenario.type === "vendor") {
+      details.textContent = `${formatMarketCopper(
+        scenario.minVendorUnitProfitCopper
+      )} minimum profit/item · ${formatMarketCopper(
+        scenario.minVendorRealmProfitCopper
+      )} minimum realm profit`
+    } else {
+      const overrideCount = Object.keys(
+        scenario.itemDiscountOverrides || {}
+      ).length
+      details.textContent = `${Number(
+        scenario.minDiscountPercent || 0
+      )}% under market · ${formatMarketCopper(
+        scenario.minProfitCopper
+      )} minimum profit · ${formatMarketPercent(
+        scenario.minSaleRate
+      )} minimum sale rate · ${
+        scenario.maxBuyoutCopper
+          ? `${formatMarketCopper(scenario.maxBuyoutCopper)} maximum buyout`
+          : "No maximum buyout"
+      }${overrideCount ? ` · ${overrideCount} item override(s)` : ""}`
+    }
+    const actions = document.createElement("div")
+    actions.className = "scenario-card-actions"
+    const toggle = document.createElement("button")
+    toggle.type = "button"
+    toggle.textContent = scenario.enabled === false ? "Enable" : "Disable"
+    toggle.addEventListener("click", () =>
+      saveAlertScenarios(
+        state.alertScenarios.map((entry) =>
+          entry.id === scenario.id
+            ? { ...entry, enabled: entry.enabled === false }
+            : entry
+        ),
+        `${scenario.name} ${
+          scenario.enabled === false ? "enabled" : "disabled"
+        }.`
+      )
+    )
+    const edit = document.createElement("button")
+    edit.type = "button"
+    edit.textContent = "Edit"
+    edit.addEventListener("click", () => editAlertScenario(scenario))
+    const remove = document.createElement("button")
+    remove.type = "button"
+    remove.className = "danger"
+    remove.textContent = "Delete"
+    remove.addEventListener("click", () =>
+      saveAlertScenarios(
+        state.alertScenarios.filter((entry) => entry.id !== scenario.id),
+        `${scenario.name} deleted.`
+      )
+    )
+    actions.append(toggle, edit, remove)
+    card.classList.toggle("disabled", scenario.enabled === false)
+    card.append(heading, details, actions)
+    alertScenarioList.appendChild(card)
+  }
+}
+
+function marketAgeCell(value, missing = "Unknown") {
+  return marketCell(value ? formatRealmUpdateAge(value) : missing)
+}
+
+function getMarketColumns() {
+  if (marketScanMode === "items") {
+    return [
+      {
+        key: "item",
+        label: "Item",
+        value: (row) => resolvedMarketItemName(row),
+        display: (row) =>
+          marketCell(
+            resolvedMarketItemName(row),
+            `Item ID ${row.itemId}`,
+            wowheadItemUrl(row.itemId)
+          ),
+      },
+      {
+        key: "realm",
+        label: "Realm",
+        value: (row) => marketRealmNames(row.realmNames),
+      },
+      {
+        key: "buyout",
+        label: "Buyout",
+        value: (row) => Number(row.buyout) / 10000,
+        display: (row) => marketCell(formatMarketCopper(row.buyout)),
+      },
+      {
+        key: "target",
+        label: "Shopping-list max",
+        value: (row) => Number(row.targetPrice) / 10000,
+        display: (row) => marketCell(formatMarketCopper(row.targetPrice)),
+      },
+      {
+        key: "savings",
+        label: "Below max by",
+        value: (row) => Number(row.savings) / 10000,
+        display: (row) => marketCell(formatMarketCopper(row.savings)),
+      },
+      {
+        key: "discount",
+        label: "Discount",
+        value: (row) => Number(row.discountPercent || 0),
+        display: (row) =>
+          marketCell(`${Number(row.discountPercent || 0).toFixed(1)}%`),
+      },
+      {
+        key: "quantity",
+        label: "Qty at lowest",
+        value: (row) => Number(row.quantityAtMin || 0),
+        display: (row) =>
+          marketCell(
+            Number(row.quantityAtMin || 0).toLocaleString(),
+            `${Number(row.totalQuantity || 0).toLocaleString()} matching listed`
+          ),
+      },
+      {
+        key: "firstSeen",
+        label: "First seen by AAA",
+        value: (row) => new Date(row.firstSeenAt || 0).getTime(),
+        display: (row) => marketAgeCell(row.firstSeenAt, "Not tracked yet"),
+      },
+      {
+        key: "ahAge",
+        label: "AH data age",
+        value: (row) => new Date(row.ahPulledAt || 0).getTime(),
+        display: (row) => marketAgeCell(row.ahPulledAt, "No cached AH data"),
+      },
+    ]
+  }
+
+  if (marketScanMode === "pets") {
+    return [
+      {
+        key: "pet",
+        label: "Pet",
+        value: (row) => resolvedMarketPetName(row),
+        display: (row) =>
+          marketCell(resolvedMarketPetName(row), `Pet ID ${row.petId}`),
+      },
+      {
+        key: "realm",
+        label: "Realm",
+        value: (row) => marketRealmNames(row.realmNames),
+      },
+      {
+        key: "buyout",
+        label: "Buyout",
+        value: (row) => Number(row.buyout) / 10000,
+        display: (row) => marketCell(formatMarketCopper(row.buyout)),
+      },
+      {
+        key: "target",
+        label: "Shopping-list max",
+        value: (row) => Number(row.targetPrice) / 10000,
+        display: (row) => marketCell(formatMarketCopper(row.targetPrice)),
+      },
+      {
+        key: "savings",
+        label: "Below max by",
+        value: (row) => Number(row.savings) / 10000,
+        display: (row) => marketCell(formatMarketCopper(row.savings)),
+      },
+      { key: "level", label: "Level", value: (row) => Number(row.level) },
+      {
+        key: "quality",
+        label: "Quality",
+        value: (row) => Number(row.quality),
+        display: (row) => marketCell(getQualityLabel(row.quality)),
+      },
+      { key: "breed", label: "Breed", value: (row) => Number(row.breed) },
+      {
+        key: "quantity",
+        label: "Qty at lowest",
+        value: (row) => Number(row.quantityAtMin || 0),
+      },
+      {
+        key: "firstSeen",
+        label: "First seen by AAA",
+        value: (row) => new Date(row.firstSeenAt || 0).getTime(),
+        display: (row) => marketAgeCell(row.firstSeenAt, "Not tracked yet"),
+      },
+      {
+        key: "ahAge",
+        label: "AH data age",
+        value: (row) => new Date(row.ahPulledAt || 0).getTime(),
+        display: (row) => marketAgeCell(row.ahPulledAt, "No cached AH data"),
+      },
+    ]
+  }
+
+  return [
+    {
+      key: "item",
+      label: "Item",
+      value: (row) => resolvedMarketItemName(row),
+      display: (row) =>
+        marketCell(
+          resolvedMarketItemName(row),
+          `Item ID ${row.itemId}`,
+          wowheadItemUrl(row.itemId)
+        ),
+    },
+    {
+      key: "buyRealm",
+      label: "Buy realm",
+      value: (row) => marketRealmNames(row.buyRealmNames),
+    },
+    {
+      key: "buyout",
+      label: "Buyout",
+      value: (row) => Number(row.currentBuyout) / 10000,
+      display: (row) =>
+        marketCell(
+          formatMarketCopper(row.currentBuyout),
+          Number(row.totalQuantity) > 0
+            ? `${Number(row.totalQuantity).toLocaleString()} total listed`
+            : ""
+        ),
+    },
+    {
+      key: "quantity",
+      label: "Qty at lowest",
+      value: (row) => Number(row.quantityAtMin || 0),
+    },
+    {
+      key: "sellRealm",
+      label: "Best sell realm",
+      value: (row) => marketRealmNames(row.sellRealmNames),
+    },
+    {
+      key: "tsmMarket",
+      label: "TSM market there",
+      value: (row) => Number(row.tsmMarket) / 10000,
+      display: (row) => marketCell(formatMarketCopper(row.tsmMarket)),
+    },
+    {
+      key: "profit",
+      label: "Estimated profit",
+      value: (row) => Number(row.estimatedProfit) / 10000,
+      display: (row) => marketCell(formatMarketCopper(row.estimatedProfit)),
+    },
+    {
+      key: "discount",
+      label: "Discount",
+      value: (row) => Number(row.discountPercent || 0),
+      display: (row) =>
+        marketCell(`${Number(row.discountPercent || 0).toFixed(1)}%`),
+    },
+    {
+      key: "saleRate",
+      label: "Sale rate used",
+      value: (row) => Number(row.rateUsed || 0) * 100,
+      display: (row) =>
+        marketCell(
+          formatMarketPercent(row.rateUsed),
+          row.rateSource === "aaa-observed"
+            ? `AAA observed; ${row.observedSample} resolved samples`
+            : "TSM regional fallback"
+        ),
+    },
+    {
+      key: "soldPerDay",
+      label: "TSM sold/day",
+      value: (row) => Number(row.soldPerDay || 0),
+      display: (row) =>
+        marketCell(
+          Number(row.soldPerDay || 0).toLocaleString(undefined, {
+            maximumFractionDigits: 3,
+          })
+        ),
+    },
+    {
+      key: "firstSeen",
+      label: "First seen by AAA",
+      value: (row) => new Date(row.firstSeenAt || 0).getTime(),
+      display: (row) => marketAgeCell(row.firstSeenAt, "Not tracked yet"),
+    },
+    {
+      key: "tsmAge",
+      label: "TSM data age",
+      value: (row) => new Date(row.tsmUpdatedAt || 0).getTime(),
+      display: (row) => marketAgeCell(row.tsmUpdatedAt),
+    },
+    {
+      key: "ahAge",
+      label: "AH data age",
+      value: (row) => new Date(row.ahPulledAt || 0).getTime(),
+      display: (row) => marketAgeCell(row.ahPulledAt, "No cached AH data"),
+    },
+  ]
+}
+
+function marketFilterMatches(value, filter) {
+  const query = String(filter || "").trim()
+  if (!query) return true
+  const comparison = query.match(/^(<=|>=|<|>|=)\s*(-?\d+(?:\.\d+)?)$/)
+  const numericValue = Number(value)
+  if (comparison && Number.isFinite(numericValue)) {
+    const expected = Number(comparison[2])
+    if (comparison[1] === "<=") return numericValue <= expected
+    if (comparison[1] === ">=") return numericValue >= expected
+    if (comparison[1] === "<") return numericValue < expected
+    if (comparison[1] === ">") return numericValue > expected
+    return numericValue === expected
+  }
+  return String(value ?? "")
+    .toLowerCase()
+    .includes(query.toLowerCase())
+}
+
+function getVisibleMarketRows(columns) {
+  const source =
+    marketScanMode === "deals" ? marketScanData?.deals : marketScanData?.results
+  const rows = Array.isArray(source) ? [...source] : []
+  const filtered = rows.filter((row) =>
+    columns.every((column) =>
+      marketFilterMatches(column.value(row), marketFilters[column.key])
+    )
+  )
+  const sortColumn = columns.find((column) => column.key === marketSort.key)
+  if (sortColumn) {
+    filtered.sort((left, right) => {
+      const leftValue = sortColumn.value(left)
+      const rightValue = sortColumn.value(right)
+      const comparison =
+        typeof leftValue === "number" && typeof rightValue === "number"
+          ? leftValue - rightValue
+          : String(leftValue).localeCompare(String(rightValue), undefined, {
+              numeric: true,
+              sensitivity: "base",
+            })
+      return marketSort.direction === "asc" ? comparison : -comparison
+    })
+  }
+  return { sourceCount: rows.length, rows: filtered }
+}
+
+function renderMarketTableHead(columns) {
+  if (!marketResultsHead) return
+  marketResultsHead.innerHTML = ""
+  const labels = document.createElement("tr")
+  const filters = document.createElement("tr")
+  filters.className = "market-filter-row"
+  for (const column of columns) {
+    const header = document.createElement("th")
+    header.dataset.marketSort = column.key
+    header.tabIndex = 0
+    const arrow =
+      marketSort.key === column.key
+        ? marketSort.direction === "asc"
+          ? " ▲"
+          : " ▼"
+        : ""
+    header.textContent = `${column.label}${arrow}`
+    const toggleSort = () => {
+      marketSort = {
+        key: column.key,
+        direction:
+          marketSort.key === column.key && marketSort.direction === "asc"
+            ? "desc"
+            : "asc",
+      }
+      renderMarketScanResults()
+    }
+    header.addEventListener("click", toggleSort)
+    header.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault()
+        toggleSort()
+      }
+    })
+    labels.appendChild(header)
+
+    const filterHeader = document.createElement("th")
+    const input = document.createElement("input")
+    input.className = "market-column-filter"
+    input.type = "text"
+    input.placeholder = "Filter…"
+    input.title = "Text contains, or use numeric filters such as >=100 or <5"
+    input.setAttribute("aria-label", `Filter ${column.label}`)
+    input.value = marketFilters[column.key] || ""
+    input.addEventListener("input", () => {
+      marketFilters[column.key] = input.value
+      renderMarketTableBody(columns)
+    })
+    filterHeader.appendChild(input)
+    filters.appendChild(filterHeader)
+  }
+  marketResultsHead.append(labels, filters)
+}
+
+function renderMarketTableBody(columns) {
+  if (!marketResultsBody || !marketResultsEmpty || !marketScanSummary) return
+  marketResultsBody.innerHTML = ""
+  marketScanSummary.innerHTML = ""
+  const { sourceCount, rows } = getVisibleMarketRows(columns)
+  marketResultsEmpty.style.display = rows.length ? "none" : "block"
+  marketResultsEmpty.textContent = marketScanData
+    ? "No rows match the current column filters."
+    : "No market scan has been run yet."
+  const summaryValues = [
+    `${Number(marketScanData?.scannedRealms || 0)} connected realms scanned`,
+    `${rows.length.toLocaleString()} visible of ${sourceCount.toLocaleString()} loaded`,
+    `${Number(
+      marketScanData?.totalMatches || sourceCount
+    ).toLocaleString()} total matches`,
+  ]
+  for (const value of summaryValues) {
+    const chip = document.createElement("span")
+    chip.className = "market-summary-chip"
+    chip.textContent = value
+    marketScanSummary.appendChild(chip)
+  }
+
+  for (const row of rows) {
+    const tr = document.createElement("tr")
+    for (const column of columns) {
+      const rendered = column.display
+        ? column.display(row)
+        : marketCell(column.value(row))
+      appendMarketCell(tr, rendered.main, rendered.detail, rendered.href)
+    }
+    marketResultsBody.appendChild(tr)
+  }
+}
+
+function renderMarketScanResults() {
+  const columns = getMarketColumns()
+  renderMarketTableHead(columns)
+  renderMarketTableBody(columns)
+}
+
+async function runMarketDealScan() {
+  if (!marketDealScanBtn || !marketScanStatus) return
+  setMarketScanButtonsDisabled(true)
+  marketScanStatus.textContent =
+    "Checking every cached listing against the best TSM sell market…"
+  try {
+    const region = state.megaData?.WOW_REGION || "EU"
+    const result = await window.aaa.scanTsmDeals({
+      region,
+      minDiscountPercent: Number(marketMinDiscount?.value || 0),
+      minProfitCopper:
+        Math.max(0, Number(marketMinProfitGold?.value || 0)) * 10000,
+      minSaleRate: Math.max(0, Number(marketMinSaleRate?.value || 0)) / 100,
+      maxBuyoutCopper:
+        Math.max(0, Number(marketMaxBuyoutGold?.value || 0)) * 10000,
+      limit: Number(marketResultLimit?.value || 200),
+    })
+    if (result?.error) throw new Error(result.error)
+    marketScanMode = "deals"
+    marketSort = { key: "", direction: "desc" }
+    marketFilters = {}
+    marketScanData = result
+    if (marketMethodNote) {
+      marketMethodNote.textContent =
+        "Market discovery checks every current cached listing, finds the strongest saved realm to sell it on, and ranks deals by estimated profit multiplied by sale rate. Verify the exact item variant before buying; TSM values are base-item aggregates."
+    }
+    const warnings = Array.isArray(result.warnings)
+      ? ` ${result.warnings.join(" ")}`
+      : ""
+    marketScanStatus.textContent = `Found ${result.totalMatches.toLocaleString()} possible deals across ${
+      result.scannedRealms
+    } connected realms.${warnings}`
+    renderMarketScanResults()
+    fetchItemNames().then(() => renderMarketScanResults())
+    window.aaa
+      .captureMarketMetrics({
+        region,
+        itemIds: (result.deals || []).map((deal) => deal.itemId),
+      })
+      .catch(() => {})
+    captureMarketDealsAsAlerts(result)
+  } catch (error) {
+    marketScanStatus.textContent = `Market scan failed: ${
+      error.message || error
+    }`
+  } finally {
+    setMarketScanButtonsDisabled(false)
+  }
+}
+
+function setMarketScanButtonsDisabled(disabled) {
+  if (marketDealScanBtn) marketDealScanBtn.disabled = disabled
+  if (marketItemListScanBtn) marketItemListScanBtn.disabled = disabled
+  if (marketPetListScanBtn) marketPetListScanBtn.disabled = disabled
+}
+
+async function runMarketShoppingListScan(mode) {
+  if (!marketScanStatus) return
+  const isPets = mode === "pets"
+  setMarketScanButtonsDisabled(true)
+  marketScanStatus.textContent = isPets
+    ? "Searching cached auctions for pets that match your Pet shopping list…"
+    : "Searching cached auctions for listings below your Shopping List prices…"
+  try {
+    const region = state.megaData?.WOW_REGION || "EU"
+    const result = await window.aaa.scanMarketShoppingList({
+      region,
+      mode,
+      limit: Number(marketResultLimit?.value || 200),
+    })
+    if (result?.error) throw new Error(result.error)
+    marketScanMode = mode
+    marketSort = { key: "savings", direction: "desc" }
+    marketFilters = {}
+    marketScanData = result
+    marketScanStatus.textContent = `Found ${Number(
+      result.totalMatches || 0
+    ).toLocaleString()} matches from ${Number(
+      result.listSize || 0
+    ).toLocaleString()} ${
+      isPets ? "pet" : "item"
+    } shopping-list entries across ${Number(
+      result.scannedRealms || 0
+    )} connected realms.`
+    if (marketMethodNote) {
+      marketMethodNote.textContent = isPets
+        ? "Pet shopping-list scan uses each saved pet's maximum price, minimum level, minimum quality, and excluded breeds. Results remain separated by level, quality, and breed."
+        : "Shopping List scan checks the maximum buy price saved on the Shopping List tab. Only current listings at or below that price appear."
+    }
+    renderMarketScanResults()
+    const nameRequest = isPets ? fetchPetNames() : fetchItemNames()
+    nameRequest.then(() => renderMarketScanResults())
+  } catch (error) {
+    marketScanStatus.textContent = `Shopping-list scan failed: ${
+      error.message || error
+    }`
+  } finally {
+    setMarketScanButtonsDisabled(false)
+  }
+}
+
+function captureMarketDealsAsAlerts(result) {
+  const deals = Array.isArray(result?.deals) ? result.deals : []
+  const fields = buildCondensedAlertFields(deals, buildMarketAlertField)
+  if (fields.length) {
+    appendAlertEmbed({
+      title: `${result.region} MARKET SCAN FOUND!`,
+      description: `${deals.length.toLocaleString()} finding${
+        deals.length === 1 ? "" : "s"
+      }; showing the top ${fields.length}.`,
+      fields,
+      timestamp: new Date().toISOString(),
+    })
+  }
+}
+
+function buildMarketAlertField(deal) {
+  return {
+    name: resolvedMarketItemName(deal),
+    inline: true,
+    value: [
+      `Realm: ${marketRealmNames(deal.buyRealmNames)}`,
+      `Buy: ${formatMarketCopper(deal.currentBuyout)}`,
+      `Value: ${formatMarketCopper(deal.tsmMarket)}`,
+      `Estimated Profit: ${formatMarketCopper(deal.estimatedProfit)}`,
+      compactItemLinks(deal.itemId),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  }
+}
+
+function buildVendorAlertField(row) {
+  return {
+    name: row.itemName,
+    inline: true,
+    value: [
+      `Realm: ${marketRealmNames(row.realmNames)}`,
+      `Buy: ${formatMarketCopper(row.unitBuyout)}`,
+      `Vendor Buy: ${formatMarketCopper(row.vendorUnitPrice)}`,
+      `Count at this price: ${Number(row.quantity || 0).toLocaleString()}`,
+      compactItemLinks(row.itemId),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  }
+}
+
+function buildCondensedAlertFields(rows, makeField, characterBudget = 4800) {
+  const fields = []
+  let characters = 0
+  for (const row of rows) {
+    const field = makeField(row)
+    const size =
+      String(field.name || "").length + String(field.value || "").length
+    if (
+      fields.length >= 25 ||
+      (fields.length && characters + size > characterBudget)
+    ) {
+      break
+    }
+    fields.push(field)
+    characters += size
+  }
+  return fields
+}
+
+function marketFindingSignature(deal) {
+  return [
+    deal.itemId,
+    deal.buyRealmId,
+    deal.currentBuyout,
+    deal.firstSeenAt || "untracked",
+  ].join(":")
+}
+
+function vendorFindingSignature(row) {
+  return [
+    row.itemId,
+    row.realmId,
+    row.unitBuyout,
+    row.vendorUnitPrice,
+    row.firstSeenAt || "untracked",
+  ].join(":")
+}
+
+function takeNewContinuousFindings(rows, seen, signatureFor) {
+  const fresh = []
+  for (const row of rows) {
+    const signature = signatureFor(row)
+    if (!seen.has(signature)) fresh.push(row)
+    seen.add(signature)
+  }
+  return fresh
+}
+
+function buildContinuousMarketEmbed(result, deals, scenarioNames = []) {
+  const fields = buildCondensedAlertFields(deals, buildMarketAlertField)
+  return {
+    title: `${result.region} MARKET SCAN FOUND!`,
+    description: `${deals.length.toLocaleString()} new finding${
+      deals.length === 1 ? "" : "s"
+    }; showing the top ${fields.length}.${
+      scenarioNames.length ? ` Rules: ${scenarioNames.join(", ")}.` : ""
+    }`,
+    color: 0x4ea7ff,
+    fields,
+    timestamp: new Date().toISOString(),
+  }
+}
+
+function buildContinuousVendorEmbed(result, rows, scenarioNames = []) {
+  const fields = buildCondensedAlertFields(rows, buildVendorAlertField)
+  return {
+    title: `${result.region} VENDOR PROFIT FOUND!`,
+    description: `${rows.length.toLocaleString()} new finding${
+      rows.length === 1 ? "" : "s"
+    }; showing the top ${fields.length}.${
+      scenarioNames.length ? ` Rules: ${scenarioNames.join(", ")}.` : ""
+    }`,
+    color: 0x4ad295,
+    fields,
+    timestamp: new Date().toISOString(),
+  }
+}
+
+async function runContinuousAlertCycle({ monitorId } = {}) {
+  if (!monitorId || continuousAlertCycleRunning) return
+  continuousAlertCycleRunning = true
+  const config = state.megaData || {}
+  const region = config.WOW_REGION || "EU"
+  try {
+    appendLog(
+      "Checking for new AH and TSM data before rerunning alert filters…\n"
+    )
+    await refreshAllRealmData({
+      quiet: true,
+      regionOverride: region,
+      forceAh: true,
+    })
+    if (!state.processRunning) return
+    const embeds = []
+
+    const savedScenarios = Array.isArray(state.alertScenarios)
+      ? state.alertScenarios.filter((scenario) => scenario.enabled !== false)
+      : []
+    const scenarios = savedScenarios
+
+    const marketScenarios = scenarios.filter((scenario) =>
+      ["market", "shopping"].includes(scenario.type)
+    )
+    const mergedMarket = new Map()
+    let latestMarketResult = null
+    for (const scenario of marketScenarios) {
+      const marketResult = await window.aaa.scanTsmDeals({
+        region,
+        minDiscountPercent: Number(scenario.minDiscountPercent || 0),
+        minProfitCopper: Number(scenario.minProfitCopper || 0),
+        minSaleRate: Number(scenario.minSaleRate || 0),
+        maxBuyoutCopper: Number(scenario.maxBuyoutCopper || 0),
+        includeItemIds:
+          scenario.type === "shopping"
+            ? Object.keys(state.desiredItems || {}).map(Number)
+            : null,
+        itemDiscountOverrides: scenario.itemDiscountOverrides || {},
+        limit: Number(config.MARKET_SCAN_RESULT_LIMIT || 200),
+      })
+      if (marketResult?.error) {
+        appendLog(`${scenario.name} failed: ${marketResult.error}\n`)
+        continue
+      }
+      latestMarketResult = marketResult
+      for (const deal of marketResult.deals || []) {
+        const signature = marketFindingSignature(deal)
+        const saved = mergedMarket.get(signature)
+        if (saved) {
+          saved.matchedScenarios.push(scenario.name)
+        } else {
+          mergedMarket.set(signature, {
+            ...deal,
+            matchedScenarios: [scenario.name],
+          })
+        }
+      }
+    }
+    if (latestMarketResult) {
+      const deals = Array.from(mergedMarket.values()).sort(
+        (left, right) => Number(right.score || 0) - Number(left.score || 0)
+      )
+      marketScanMode = "deals"
+      marketScanData = {
+        ...latestMarketResult,
+        deals,
+        totalMatches: deals.length,
+      }
+      const fresh = takeNewContinuousFindings(
+        deals,
+        continuousMarketFindingsSeen,
+        marketFindingSignature
+      )
+      if (fresh.length) {
+        embeds.push(
+          buildContinuousMarketEmbed(
+            latestMarketResult,
+            fresh,
+            Array.from(new Set(fresh.flatMap((deal) => deal.matchedScenarios)))
+          )
+        )
+        window.aaa
+          .captureMarketMetrics({
+            region,
+            itemIds: fresh.map((deal) => deal.itemId),
+          })
+          .catch(() => {})
+      }
+      const marketView = document.querySelector('.view[data-view="market"]')
+      if (marketView?.classList.contains("active")) renderMarketScanResults()
+    }
+
+    const vendorScenarios = scenarios.filter(
+      (scenario) => scenario.type === "vendor"
+    )
+    const mergedVendor = new Map()
+    let latestVendorResult = null
+    for (const scenario of vendorScenarios) {
+      const vendorResult = await window.aaa.scanVendorCache({
+        region,
+        minUnitProfitCopper: Number(scenario.minVendorUnitProfitCopper || 0),
+        minRealmProfitCopper: Number(scenario.minVendorRealmProfitCopper || 0),
+        limit: 1000,
+      })
+      if (vendorResult?.error) {
+        appendLog(`${scenario.name} failed: ${vendorResult.error}\n`)
+        continue
+      }
+      latestVendorResult = vendorResult
+      for (const row of vendorResult.results || []) {
+        const signature = vendorFindingSignature(row)
+        const saved = mergedVendor.get(signature)
+        if (saved) saved.matchedScenarios.push(scenario.name)
+        else {
+          mergedVendor.set(signature, {
+            ...row,
+            matchedScenarios: [scenario.name],
+          })
+        }
+      }
+    }
+    if (latestVendorResult) {
+      const rows = Array.from(mergedVendor.values()).sort(
+        (left, right) =>
+          Number(right.totalProfit || 0) - Number(left.totalProfit || 0)
+      )
+      replaceVendoringResultsFromScan(rows, region)
+      const fresh = takeNewContinuousFindings(
+        rows,
+        continuousVendorFindingsSeen,
+        vendorFindingSignature
+      )
+      if (fresh.length) {
+        embeds.push(
+          buildContinuousVendorEmbed(
+            latestVendorResult,
+            fresh,
+            Array.from(new Set(fresh.flatMap((row) => row.matchedScenarios)))
+          )
+        )
+      }
+    }
+
+    const delivery = await window.aaa.sendCondensedAlerts({
+      monitorId,
+      embeds: embeds.slice(0, 2),
+    })
+    if (!delivery?.ignored) {
+      appendLog(
+        `Alert cycle complete: ${Number(delivery?.sent || 0)} condensed alert${
+          Number(delivery?.sent || 0) === 1 ? "" : "s"
+        } sent.\n`
+      )
+    }
+  } catch (error) {
+    appendLog(`Condensed alert cycle failed: ${error.message || error}\n`)
+  } finally {
+    continuousAlertCycleRunning = false
+  }
+}
+
+function renderRealmUpdates() {
+  if (!realmUpdatesBody || !realmUpdatesEmpty || !realmUpdatesSummary) return
+  const entries = Object.values(state.realmUpdates || {}).sort(
+    (a, b) =>
+      new Date(b.retrievedAt || 0).getTime() -
+      new Date(a.retrievedAt || 0).getTime()
+  )
+  realmUpdatesBody.innerHTML = ""
+  realmUpdatesEmpty.style.display = entries.length ? "none" : "block"
+  realmUpdatesSummary.textContent = entries.length
+    ? `${entries.length} dataset${
+        entries.length === 1 ? "" : "s"
+      } tracked. Newest retrieval: ${formatRealmUpdateDate(
+        entries[0].retrievedAt
+      )}.`
+    : "Waiting for the first successful realm dump retrieval."
+
+  for (const update of entries) {
+    const row = document.createElement("tr")
+    const names = Array.isArray(update.dataSetName)
+      ? update.dataSetName.join(", ")
+      : String(update.dataSetName || "Unknown realm")
+    const values = [
+      update.source || "Blizzard AH",
+      update.region || "—",
+      names,
+      update.connectedRealmId ?? update.dataSetID ?? "—",
+      formatRealmUpdateDate(update.lastUploadTimeRaw),
+      formatRealmUpdateDate(update.retrievedAt),
+      formatRealmUpdateAge(update.retrievedAt),
+    ]
+    for (const value of values) {
+      const cell = document.createElement("td")
+      cell.textContent = String(value)
+      row.appendChild(cell)
+    }
+    realmUpdatesBody.appendChild(row)
+  }
+}
+
+async function loadRealmUpdates() {
+  try {
+    state.realmUpdates = (await window.aaa.loadRealmUpdates()) || {}
+    renderRealmUpdates()
+  } catch (error) {
+    appendLog(`Failed to load realm updates: ${error.message || error}\n`)
+  }
+}
+
+function vendoringDataPulledAt(row) {
+  if (row.auction_pulled_at) return row.auction_pulled_at
+  const region = String(row.region || state.megaData?.WOW_REGION || "")
+  const realmId = Number(row.realmID || row.realmId)
+  const update = state.realmUpdates?.[`${region}:${realmId}`]
+  return update?.retrievedAt || row.time || ""
+}
+
+function vendoringCopperValue(value) {
+  const text = String(value || "").toLowerCase()
+  const gold = Number(text.match(/([\d,]+)g/)?.[1]?.replace(/,/g, "") || 0)
+  const silver = Number(text.match(/(\d+)s/)?.[1] || 0)
+  const copper = Number(text.match(/(\d+)c/)?.[1] || 0)
+  return gold * 10000 + silver * 100 + copper
+}
+
+function vendoringSortValue(row, column) {
+  if (
+    [
+      "buyoutPrice",
+      "vendorPrice",
+      "profit",
+      "totalProfit",
+      "realmProfit",
+    ].includes(column)
+  ) {
+    return vendoringCopperValue(row[column])
+  }
+  if (["itemLevel", "quantity"].includes(column)) {
+    const value = Number(row[column])
+    return Number.isFinite(value) ? value : -1
+  }
+  if (["firstSeenAt", "dataPulledAt"].includes(column)) {
+    const timestamp = new Date(row[column]).getTime()
+    return Number.isFinite(timestamp) ? timestamp : 0
+  }
+  return String(row[column] || "").toLowerCase()
+}
+
+function captureVendoringResults(embed) {
+  if (!/VENDOR PROFIT FOUND/i.test(String(embed?.title || ""))) return
+  const rows = buildSpreadsheetRowsForEmbed(embed)
+  // Condensed Start Alerts embeds deliberately omit internal totals. The raw
+  // scan rows already updated the Vendoring table before the embed was sent.
+  if (
+    rows.length > 0 &&
+    rows.every(
+      (row) =>
+        !row.realm_vendor_profit && (row["Vendor Buy"] || row["Vendor buy"])
+    )
+  ) {
+    return
+  }
+  for (const row of rows) {
+    const itemName = String(row.item || "")
+      .replace(/^VENDOR\s*•\s*/i, "")
+      .trim()
+    if (!itemName || itemName === "Unknown Item") continue
+    const realmValue = row.realmNames || row.realmName || row.Realm
+    const realm = Array.isArray(realmValue)
+      ? realmValue.join(", ")
+      : String(realmValue || `Realm ${row.realmID || ""}`)
+    const buyoutPrice =
+      row.unit_buy_price || row.buyout_prices || row.Buy || "—"
+    const vendorPrice =
+      row.vendor_unit_price || row["Vendor buy"] || row["Vendor Buy"] || "—"
+    const quantity = Math.max(
+      1,
+      Number(row.quantity || row["Count at this price"]) || 1
+    )
+    const unitProfitCopper = Math.max(
+      0,
+      vendoringCopperValue(vendorPrice) - vendoringCopperValue(buyoutPrice)
+    )
+    const unitProfit = formatMarketCopper(unitProfitCopper)
+    const totalProfit = formatMarketCopper(unitProfitCopper * quantity)
+    const itemLevel = row.vendor_item_level ?? "Base"
+    const key = `${row.region || ""}:${row.realmID || ""}:${
+      row.itemID || itemName
+    }:${itemName}:${itemLevel}:${vendorPrice}:${buyoutPrice}`
+    vendoringResults.set(key, {
+      key,
+      itemName,
+      realm,
+      itemLevel,
+      buyoutPrice,
+      quantity,
+      vendorPrice,
+      profit: row.unit_profit || unitProfit,
+      totalProfit: row.total_profit || totalProfit,
+      realmProfit: row.realm_vendor_profit || "—",
+      firstSeenAt: row.auction_first_seen_at || "",
+      dataPulledAt: vendoringDataPulledAt(row),
+    })
+  }
+  renderVendoringResults()
+}
+
+function replaceVendoringResultsFromScan(rows, region) {
+  const previousSelection = new Set(selectedVendoringResults)
+  vendoringResults.clear()
+  selectedVendoringResults.clear()
+  for (const row of rows) {
+    const itemName = String(row.itemName || "").trim()
+    if (!itemName) continue
+    const realm = marketRealmNames(row.realmNames)
+    const itemLevel = row.itemLevel ?? "Base"
+    const buyoutPrice = formatMarketCopper(row.unitBuyout)
+    const vendorPrice = formatMarketCopper(row.vendorUnitPrice)
+    const quantity = Math.max(1, Number(row.quantity) || 1)
+    const unitProfit = Math.floor(Number(row.totalProfit || 0) / quantity)
+    const key = `${region || ""}:${row.realmId || ""}:${
+      row.itemId || itemName
+    }:${itemName}:${itemLevel}:${row.vendorUnitPrice || ""}:${
+      row.unitBuyout || ""
+    }`
+    vendoringResults.set(key, {
+      key,
+      itemName,
+      realm,
+      itemLevel,
+      buyoutPrice,
+      quantity,
+      vendorPrice,
+      profit: formatMarketCopper(unitProfit),
+      totalProfit: formatMarketCopper(row.totalProfit),
+      realmProfit: formatMarketCopper(row.realmProfit),
+      firstSeenAt: String(row.firstSeenAt || ""),
+      dataPulledAt: String(row.ahPulledAt || ""),
+    })
+    if (previousSelection.has(key)) selectedVendoringResults.add(key)
+  }
+  renderVendoringResults()
+}
+
+function renderVendoringResults() {
+  if (!vendoringResultsBody) return
+  const allRows = Array.from(vendoringResults.values())
+  const nameFilter = String(vendoringNameFilter?.value || "")
+    .trim()
+    .toLowerCase()
+  const realmFilter = String(vendoringRealmFilter?.value || "")
+  const realmNames = Array.from(
+    new Set(allRows.map((row) => row.realm).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b))
+  if (vendoringRealmFilter) {
+    const currentRealm = vendoringRealmFilter.value
+    vendoringRealmFilter.innerHTML = '<option value="">All realms</option>'
+    for (const realmName of realmNames) {
+      const option = document.createElement("option")
+      option.value = realmName
+      option.textContent = realmName
+      vendoringRealmFilter.appendChild(option)
+    }
+    vendoringRealmFilter.value = realmNames.includes(currentRealm)
+      ? currentRealm
+      : ""
+  }
+  const rows = allRows
+    .filter(
+      (row) =>
+        (!nameFilter || row.itemName.toLowerCase().includes(nameFilter)) &&
+        (!realmFilter || row.realm === realmFilter)
+    )
+    .sort((a, b) => {
+      const av = vendoringSortValue(a, vendoringSort.column)
+      const bv = vendoringSortValue(b, vendoringSort.column)
+      const comparison =
+        typeof av === "number" && typeof bv === "number"
+          ? av - bv
+          : String(av).localeCompare(String(bv))
+      return vendoringSort.direction === "asc" ? comparison : -comparison
+    })
+  document.querySelectorAll("[data-vendoring-sort]").forEach((header) => {
+    const baseLabel =
+      header.dataset.label || header.textContent.replace(/[▲▼]/g, "").trim()
+    header.dataset.label = baseLabel
+    header.textContent =
+      header.dataset.vendoringSort === vendoringSort.column
+        ? `${baseLabel} ${vendoringSort.direction === "asc" ? "▲" : "▼"}`
+        : baseLabel
+    header.setAttribute(
+      "aria-sort",
+      header.dataset.vendoringSort === vendoringSort.column
+        ? vendoringSort.direction === "asc"
+          ? "ascending"
+          : "descending"
+        : "none"
+    )
+  })
+  vendoringResultsBody.innerHTML = ""
+  if (vendoringResultsEmpty) {
+    vendoringResultsEmpty.style.display = rows.length ? "none" : "block"
+    vendoringResultsEmpty.textContent = allRows.length
+      ? "No vendoring opportunities match these filters."
+      : "No vendoring opportunities have been found yet."
+  }
+  if (vendoringSummary) {
+    vendoringSummary.textContent = allRows.length
+      ? `${rows.length} of ${allRows.length} vendor ${
+          allRows.length === 1 ? "opportunity" : "opportunities"
+        } shown; ${selectedVendoringResults.size} selected.`
+      : "Run Vendor Scan to process recent cached realm files without downloading them again."
+  }
+  if (copyAuctionatorListBtn) {
+    copyAuctionatorListBtn.disabled = selectedVendoringResults.size === 0
+  }
+  if (selectAllVendoringResults) {
+    const visibleSelected = rows.filter((row) =>
+      selectedVendoringResults.has(row.key)
+    ).length
+    selectAllVendoringResults.checked =
+      rows.length > 0 &&
+      rows.every((row) => selectedVendoringResults.has(row.key))
+    selectAllVendoringResults.indeterminate =
+      visibleSelected > 0 && !selectAllVendoringResults.checked
+  }
+
+  for (const row of rows) {
+    const tr = document.createElement("tr")
+    const selectCell = document.createElement("td")
+    const checkbox = document.createElement("input")
+    checkbox.type = "checkbox"
+    checkbox.checked = selectedVendoringResults.has(row.key)
+    checkbox.setAttribute(
+      "aria-label",
+      `Select ${row.itemName} on ${row.realm}`
+    )
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) selectedVendoringResults.add(row.key)
+      else selectedVendoringResults.delete(row.key)
+      renderVendoringResults()
+    })
+    selectCell.appendChild(checkbox)
+    tr.appendChild(selectCell)
+    const values = [
+      row.itemName,
+      row.realm,
+      row.itemLevel,
+      row.buyoutPrice,
+      row.quantity,
+      row.vendorPrice,
+      row.profit,
+      row.totalProfit,
+      row.realmProfit,
+      row.firstSeenAt
+        ? formatRealmUpdateAge(row.firstSeenAt)
+        : "Not tracked yet",
+      row.dataPulledAt ? formatRealmUpdateAge(row.dataPulledAt) : "Unknown",
+    ]
+    for (const value of values) {
+      const td = document.createElement("td")
+      td.textContent = String(value)
+      tr.appendChild(td)
+    }
+    vendoringResultsBody.appendChild(tr)
+  }
+}
+
+selectAllVendoringResults?.addEventListener("change", () => {
+  const nameFilter = String(vendoringNameFilter?.value || "")
+    .trim()
+    .toLowerCase()
+  const realmFilter = String(vendoringRealmFilter?.value || "")
+  const visibleRows = Array.from(vendoringResults.values()).filter(
+    (row) =>
+      (!nameFilter || row.itemName.toLowerCase().includes(nameFilter)) &&
+      (!realmFilter || row.realm === realmFilter)
+  )
+  if (selectAllVendoringResults.checked) {
+    for (const row of visibleRows) selectedVendoringResults.add(row.key)
+  } else {
+    for (const row of visibleRows) selectedVendoringResults.delete(row.key)
+  }
+  renderVendoringResults()
+})
+
+vendoringNameFilter?.addEventListener("input", renderVendoringResults)
+vendoringRealmFilter?.addEventListener("change", renderVendoringResults)
+
+document.querySelectorAll("[data-vendoring-sort]").forEach((header) => {
+  header.tabIndex = 0
+  header.addEventListener("click", () => {
+    const column = header.dataset.vendoringSort
+    if (vendoringSort.column === column) {
+      vendoringSort.direction =
+        vendoringSort.direction === "asc" ? "desc" : "asc"
+    } else {
+      vendoringSort.column = column
+      vendoringSort.direction = ["itemName", "realm"].includes(column)
+        ? "asc"
+        : "desc"
+    }
+    renderVendoringResults()
+  })
+  header.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault()
+      header.click()
+    }
+  })
+})
+
+copyAuctionatorListBtn?.addEventListener("click", async () => {
+  const itemNames = Array.from(selectedVendoringResults)
+    .map((key) => vendoringResults.get(key)?.itemName)
+    .filter(Boolean)
+  const uniqueNames = Array.from(new Set(itemNames))
+  if (!uniqueNames.length) return
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, "0")
+  const listName = `Vendoring - ${now.getFullYear()}-${pad(
+    now.getMonth() + 1
+  )}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}`
+  const output = [listName, ...uniqueNames].join("^")
+  try {
+    await navigator.clipboard.writeText(output)
+    flashButton(copyAuctionatorListBtn, "Copied!")
+    showToast(
+      `Copied ${uniqueNames.length} full item name${
+        uniqueNames.length === 1 ? "" : "s"
+      } for Auctionator.`,
+      "success"
+    )
+  } catch (err) {
+    showToast(`Could not copy Auctionator list: ${err.message || err}`, "error")
+  }
+})
+
 function renderRealmList() {
   if (!realmList) return
   const region = realmRegionSelect?.value || "EU"
@@ -4723,15 +7032,100 @@ async function resetRealmList() {
   renderRealmList()
 }
 
+let realmLookupSequence = 0
+let realmLookupTimer = null
+
+async function resolveRealmFromBlizzard({ quiet = false } = {}) {
+  const realmName = realmNameInput?.value?.trim()
+  if (!realmName) return null
+  const sequence = ++realmLookupSequence
+  if (realmLookupStatus && !quiet)
+    realmLookupStatus.textContent = "Looking up realm…"
+  if (reloadRealmBtn) reloadRealmBtn.disabled = true
+  try {
+    const result = await window.aaa.resolveRealm(
+      realmRegionSelect?.value || "EU",
+      realmName
+    )
+    if (sequence !== realmLookupSequence) return null
+    if (result?.error) {
+      if (realmLookupStatus) realmLookupStatus.textContent = result.error
+      return null
+    }
+    realmIdInput.value = result.id
+    if (result.name) realmNameInput.value = result.name
+    if (realmLookupStatus) {
+      realmLookupStatus.textContent = `Connected realm ID ${result.id} (realm ID ${result.realmId})`
+    }
+    return result
+  } catch (err) {
+    if (realmLookupStatus) {
+      realmLookupStatus.textContent = `Realm lookup failed: ${
+        err.message || err
+      }`
+    }
+    return null
+  } finally {
+    if (sequence === realmLookupSequence && reloadRealmBtn) {
+      reloadRealmBtn.disabled = false
+    }
+  }
+}
+
 realmForm?.addEventListener("submit", async (e) => {
   e.preventDefault()
   const formData = new FormData(e.target)
   const region = formData.get("region") || "EU"
-  const name = formData.get("realmName")?.trim()
-  const id = formData.get("realmId")
-  if (name && id) {
-    await addRealm(region, name, Number(id))
+  const result = await resolveRealmFromBlizzard()
+  if (result) {
+    await addRealm(region, result.name, result.id)
+    if (realmLookupStatus) {
+      realmLookupStatus.textContent = `${result.name} added with connected realm ID ${result.id}.`
+    }
   }
+})
+
+reloadRealmBtn?.addEventListener("click", async () => {
+  const result = await resolveRealmFromBlizzard()
+  if (!result) return
+  reloadRealmBtn.disabled = true
+  if (realmLookupStatus) {
+    realmLookupStatus.textContent = `Pulling latest auctions for ${result.name}…`
+  }
+  try {
+    const pull = await window.aaa.refreshRealmAuctions(
+      realmRegionSelect?.value || "EU",
+      result.name,
+      result.id
+    )
+    if (pull?.error) {
+      if (realmLookupStatus) realmLookupStatus.textContent = pull.error
+      return
+    }
+    const count = Number(pull?.update?.auctionCount || 0).toLocaleString()
+    if (realmLookupStatus) {
+      realmLookupStatus.textContent = `Latest pull complete: ${count} auctions; connected realm ID ${result.id}.`
+    }
+  } catch (err) {
+    if (realmLookupStatus) {
+      realmLookupStatus.textContent = `Latest realm pull failed: ${
+        err.message || err
+      }`
+    }
+  } finally {
+    reloadRealmBtn.disabled = false
+  }
+})
+
+realmNameInput?.addEventListener("input", () => {
+  clearTimeout(realmLookupTimer)
+  realmIdInput.value = ""
+  if (realmLookupStatus) realmLookupStatus.textContent = ""
+  if (realmNameInput.value.trim().length < 2) return
+  realmLookupTimer = setTimeout(
+    () => resolveRealmFromBlizzard({ quiet: true }),
+    600
+  )
 })
 
 realmRegionSelect?.addEventListener("change", () => {
@@ -4917,6 +7311,11 @@ clearLogScreenBtn?.addEventListener("click", () => {
 window.aaa.onMegaLog((line) =>
   appendLog(line, { alreadyTimestamped: true, persist: false })
 )
+window.aaa.onRealmUpdate((update) => {
+  if (!update || update.dataSetID === undefined) return
+  state.realmUpdates[`${update.region}:${update.dataSetID}`] = update
+  renderRealmUpdates()
+})
 window.aaa.onMegaAlertEmbed((embed) => {
   if (embed && typeof embed === "object") {
     if (Boolean(state.megaData?.IN_APP_ALERTS_ENABLED)) {
@@ -4928,6 +7327,9 @@ window.aaa.onMegaAlertEmbed((embed) => {
 window.aaa.onMegaExit((code) => {
   appendLog(`\nProcess exited with code ${code}\n`)
   setRunning(false)
+})
+window.aaa.onCondensedAlertCycle((payload) => {
+  runContinuousAlertCycle(payload)
 })
 
 // Listen for zoom changes
@@ -4969,8 +7371,122 @@ zoomOutBtn?.addEventListener("click", async () => {
 })
 
 navButtons.forEach((btn) => {
-  btn.addEventListener("click", () => showView(btn.dataset.viewTarget))
+  btn.addEventListener("click", () => {
+    showView(btn.dataset.viewTarget)
+    if (btn.dataset.viewTarget === "market" && !marketBrowseData) {
+      runMarketBrowse()
+    }
+  })
 })
+
+let realmDataRefreshRunning = false
+
+async function refreshAllRealmData({
+  quiet = false,
+  regionOverride = "",
+  forceAh = false,
+} = {}) {
+  if (realmDataRefreshRunning) return null
+  realmDataRefreshRunning = true
+  const region =
+    regionOverride ||
+    realmRegionSelect?.value ||
+    state.megaData?.WOW_REGION ||
+    "EU"
+  const realmEntries = Object.entries(state.realmLists?.[region] || {})
+  const connected = new Map()
+  for (const [name, rawId] of realmEntries) {
+    const id = Number(rawId)
+    if (Number.isSafeInteger(id) && id > 0 && !connected.has(id)) {
+      connected.set(id, name)
+    }
+  }
+  const commoditySource =
+    region === "NA"
+      ? { id: -1, name: "NA Commodities" }
+      : region === "EU"
+      ? { id: -2, name: "EU Commodities" }
+      : null
+  if (commoditySource) {
+    connected.set(commoditySource.id, commoditySource.name)
+  }
+  if (refreshRealmUpdatesBtn && !quiet) refreshRealmUpdatesBtn.disabled = true
+  if (!quiet && realmUpdatesSummary) {
+    realmUpdatesSummary.textContent = `Checking ${connected.size} auction sources for newer Blizzard AH and TSM data…`
+  }
+  try {
+    const ahJobs =
+      state.processRunning && !forceAh
+        ? []
+        : Array.from(connected, ([id, name]) =>
+            window.aaa.refreshRealmAuctions(region, name, id)
+          )
+    const [tsmResult, ...ahResults] = await Promise.all([
+      window.aaa.refreshTsmMarketData(region),
+      ...ahJobs,
+    ])
+    const ahUpdated = ahResults.filter(
+      (result) => result?.success && !result?.upToDate
+    ).length
+    const ahCurrent = ahResults.filter((result) => result?.upToDate).length
+    const errors = ahResults.filter((result) => result?.error).length
+    if (
+      !marketBrowseData &&
+      (ahUpdated > 0 || Number(tsmResult?.updated || 0) > 0)
+    ) {
+      window.aaa.captureMarketMetrics({ region, itemIds: [] }).catch(() => {})
+    }
+    await loadRealmUpdates()
+    if (marketBrowseData) await runMarketBrowse()
+    if (!quiet && realmUpdatesSummary) {
+      const ahMessage = state.processRunning
+        ? "Blizzard AH updates are being handled by the running alert scanner"
+        : `${ahUpdated} AH updated, ${ahCurrent} already current`
+      const tsmMessage = tsmResult?.error
+        ? `TSM error: ${tsmResult.error}`
+        : `${Number(tsmResult?.updated || 0)} TSM updated, ${Number(
+            tsmResult?.checked || 0
+          )} checked`
+      realmUpdatesSummary.textContent = `${ahMessage}; ${tsmMessage}${
+        errors ? `; ${errors} AH errors` : ""
+      }.`
+    }
+    return { tsmResult, ahResults }
+  } catch (error) {
+    if (!quiet && realmUpdatesSummary) {
+      realmUpdatesSummary.textContent = `Update check failed: ${
+        error.message || error
+      }`
+    }
+    return null
+  } finally {
+    realmDataRefreshRunning = false
+    if (refreshRealmUpdatesBtn) refreshRealmUpdatesBtn.disabled = false
+  }
+}
+
+refreshRealmUpdatesBtn?.addEventListener("click", () => refreshAllRealmData())
+
+setInterval(
+  () => {
+    if (!Boolean(state.megaData?.AUTO_REFRESH_MARKET_DATA ?? true)) return
+    if (state.processRunning) return
+    refreshAllRealmData({
+      quiet: true,
+      regionOverride: state.megaData?.WOW_REGION || "EU",
+    })
+  },
+  5 * 60 * 1000
+)
+
+setInterval(() => {
+  const realmView = document.querySelector('.view[data-view="realms"]')
+  if (realmView?.classList.contains("active")) renderRealmUpdates()
+  const vendorView = document.querySelector('.view[data-view="vendoring"]')
+  if (vendorView?.classList.contains("active")) renderVendoringResults()
+  const marketView = document.querySelector('.view[data-view="market"]')
+  if (marketView?.classList.contains("active")) renderMarketScanResults()
+}, 30000)
 
 const clearAlertsBtn = getElement("clear-alerts-btn")
 clearAlertsBtn?.addEventListener("click", () => {
@@ -4979,6 +7495,7 @@ clearAlertsBtn?.addEventListener("click", () => {
 })
 
 const alertsStreamSearchInput = getElement("alerts-stream-search-input")
+const alertsFindTypeSelect = getElement("alerts-find-type-filter")
 alertsStreamSearchRaw = loadStoredAlertsSearchQuery()
 if (alertsStreamSearchInput) {
   alertsStreamSearchInput.value = alertsStreamSearchRaw
@@ -4988,6 +7505,10 @@ if (alertsStreamSearchInput) {
     redrawAlertsStream()
   })
 }
+alertsFindTypeSelect?.addEventListener("change", () => {
+  alertsFindTypeFilter = alertsFindTypeSelect.value
+  redrawAlertsStream()
+})
 
 getElement("alerts-download-csv-btn")?.addEventListener("click", () => {
   downloadUnifiedSheetAsCsv()
@@ -5353,9 +7874,24 @@ function setupOnboarding() {
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
+  appVersion = String((await window.aaa.getAppVersion()) || "unknown")
+  const appVersionValue = getElement("app-version-value")
+  if (appVersionValue) appVersionValue.textContent = appVersion
+  setupSettingsTabs()
+  syncAlertScenarioFieldVisibility()
   refreshAlertsViewToggleButtons()
   refreshAlertsSearchUi()
   await loadState()
+  if (Boolean(state.megaData?.AUTO_REFRESH_MARKET_DATA ?? true)) {
+    setTimeout(
+      () =>
+        refreshAllRealmData({
+          quiet: true,
+          regionOverride: state.megaData?.WOW_REGION || "EU",
+        }),
+      15000
+    )
+  }
   showView("home")
   updateNavigationButtons()
   checkForUpdates()

@@ -1,6 +1,6 @@
 {
   "name": "aaa-node-ui",
-  "version": "2.2.1",
+  "version": "2.3.1",
   "description": "Node-based GUI to manage Azeroth Auction Assassin configs and run WoW AH Price Scans!",
   "license": "MIT",
   "main": "node-ui/main.js",
@@ -9,12 +9,15 @@
   },
   "scripts": {
     "start": "electron .",
+    "download:vendor-prices": "node scripts/download-vendor-prices.js",
+    "import:vendor-prices": "node scripts/import-vendor-price-grabber.js",
     "build": "electron-builder",
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac",
     "build:all": "electron-builder --win --mac",
     "lint": "prettier --check \"node-ui/**/*.{js,html,css,json}\"",
     "lint:fix": "prettier --write \"node-ui/**/*.{js,html,css,json}\"",
+    "test": "node test/vendor-pricing.test.js && node test/vendor-scan.test.js && node test/tsm-market.test.js && node test/realm-sale-tracker.test.js && node test/market-workspace.test.js && node test/background-workers.test.js && node test/source-archive.test.js && node test/telegram-format.test.js && node test/notification-policy.test.js && node test/blizzard-auction-source.test.js && node test/version.test.js",
     "prepare": "husky"
   },
   "engines": {
@@ -58,6 +61,7 @@
       }
     ],
     "win": {
+      "signAndEditExecutable": false,
       "target": [
         {
           "target": "nsis",

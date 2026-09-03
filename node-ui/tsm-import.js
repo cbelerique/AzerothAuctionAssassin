@@ -102,10 +102,8 @@ class LibSerializeDecoder {
     if (type === 12 || type === 13) return type === 12
     if (type >= 14 && type <= 16)
       return this.readString(this.readInt(type - 13))
-    if (type >= 17 && type <= 19)
-      return this.readTable(this.readInt(type - 16))
-    if (type >= 20 && type <= 22)
-      return this.readArray(this.readInt(type - 19))
+    if (type >= 17 && type <= 19) return this.readTable(this.readInt(type - 16))
+    if (type >= 20 && type <= 22) return this.readArray(this.readInt(type - 19))
     if (type >= 23 && type <= 25) {
       const length = type - 22
       return this.readMixed(this.readInt(length), this.readInt(length))

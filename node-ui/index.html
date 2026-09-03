@@ -33,7 +33,9 @@
       <header class="topbar">
         <div>
           <div class="eyebrow">Azeroth Auction Assassin</div>
-          <div class="title">Version: 2.2.1</div>
+          <div class="title">
+            Version: <span id="app-version-value">loading…</span>
+          </div>
         </div>
         <div class="actions">
           <div class="nav-controls">
@@ -56,7 +58,6 @@
           </div>
           <div class="status-pill" id="process-state">Not running</div>
           <button class="ghost" id="reload-btn">Reload from disk</button>
-          <button class="primary" id="save-settings-btn">Save settings</button>
           <button
             class="ghost"
             id="debug-scan-btn"
@@ -78,9 +79,12 @@
         </div>
         <div class="nav-row">
           <button class="nav-btn" data-view-target="alerts">Alerts</button>
-          <button class="nav-btn" data-view-target="items">Items</button>
-          <button class="nav-btn" data-view-target="ilvl">
-            BOE Ilvl Gear/Weapons
+          <button class="nav-btn" data-view-target="vendoring">
+            Vendoring
+          </button>
+          <button class="nav-btn" data-view-target="market">Market Scan</button>
+          <button class="nav-btn" data-view-target="items">
+            Shopping List
           </button>
           <button class="nav-btn" data-view-target="pet-ilvl">Pets</button>
         </div>
@@ -157,8 +161,13 @@
           id="settings-card"
         >
           <div class="page-title">
-            <h2>Settings</h2>
-            <span class="muted">Configure mega_data.json settings</span>
+            <div>
+              <h2>Settings</h2>
+              <span class="muted">Configure how AAA scans and alerts</span>
+            </div>
+            <button type="button" class="primary" id="save-settings-btn">
+              Save Settings
+            </button>
             <button
               type="button"
               class="ghost"
@@ -174,6 +183,40 @@
               title="Clear all settings data"
             >
               Reset
+            </button>
+          </div>
+          <div
+            class="settings-tabs"
+            role="tablist"
+            aria-label="Settings sections"
+          >
+            <button
+              type="button"
+              class="settings-tab active"
+              data-settings-tab="account"
+            >
+              Account &amp; Data
+            </button>
+            <button
+              type="button"
+              class="settings-tab"
+              data-settings-tab="scans"
+            >
+              Scan Rules
+            </button>
+            <button
+              type="button"
+              class="settings-tab"
+              data-settings-tab="notifications"
+            >
+              Notifications
+            </button>
+            <button
+              type="button"
+              class="settings-tab"
+              data-settings-tab="advanced"
+            >
+              Advanced
             </button>
           </div>
           <div class="import-row" style="margin-bottom: 16px">
@@ -195,7 +238,7 @@
               Copy AAA to clipboard
             </button>
           </div>
-          <form id="mega-form" class="form-grid">
+          <form id="mega-form" class="settings-form">
             <label
               title="Select where to store your data files (JSON configs, backups, logs). Default is next to the application executable."
             >
@@ -426,6 +469,73 @@
               <input name="TOKEN_PRICE" type="number" />
             </label>
             <label
+              title="Minimum profit required on each item bought for vendoring. Enter gold, silver, and copper exactly as in WoW."
+            >
+              Minimum vendor profit per item
+              <div class="wow-money-input">
+                <input
+                  name="MIN_VENDOR_PROFIT_GOLD"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value="0"
+                  aria-label="Gold"
+                /><span>g</span>
+                <input
+                  name="MIN_VENDOR_PROFIT_SILVER"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Silver"
+                /><span>s</span>
+                <input
+                  name="MIN_VENDOR_PROFIT_COPPER_PART"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Copper"
+                /><span>c</span>
+              </div>
+            </label>
+            <label
+              title="Minimum combined vendor profit from all qualifying opportunities on one realm. If the realm reaches this amount, every qualifying item row on that realm is shown."
+            >
+              Minimum total vendor profit per realm
+              <div class="wow-money-input">
+                <input
+                  name="MIN_VENDOR_TOTAL_PROFIT_GOLD"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value="0"
+                  aria-label="Gold"
+                /><span>g</span>
+                <input
+                  name="MIN_VENDOR_TOTAL_PROFIT_SILVER"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Silver"
+                /><span>s</span>
+                <input
+                  name="MIN_VENDOR_TOTAL_PROFIT_COPPER_PART"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Copper"
+                /><span>c</span>
+              </div>
+              <small>Prices load from StaticData/vendor_prices.json.</small>
+            </label>
+            <label
               title="Pick your faction for classic or pick 'all' to see all auctionhouses, Retail uses 'all' by default for cross faction AH."
             >
               Faction (classic)
@@ -483,6 +593,36 @@
               />
             </label>
             <div class="toggles">
+              <label
+                title="Automatically run one realm-data scan when the app opens. Disable this to start the app without contacting Blizzard for auction data."
+                ><input type="checkbox" name="RUN_SCAN_ON_OPEN" checked /> Run
+                scan on open</label
+              >
+              <label
+                title="While AAA is open, check every five minutes and download Blizzard AH and TSM files only when newer data is available."
+                ><input
+                  type="checkbox"
+                  name="AUTO_REFRESH_MARKET_DATA"
+                  checked
+                />
+                Keep AH and TSM data current</label
+              >
+              <label
+                hidden
+                title="Continuously apply the Market Scan discount, profit, sale-rate, and maximum-buyout filters while Start Alerts is running."
+                ><input
+                  type="checkbox"
+                  name="MARKET_SCAN_ALERTS_ENABLED"
+                  checked
+                />
+                Enable Market Scan alerts</label
+              >
+              <label
+                hidden
+                title="Find auctions priced below their NPC vendor value. Results aggregate every qualifying lot and are ranked by total profit."
+                ><input type="checkbox" name="VENDOR_SNIPES_ENABLED" /> Enable
+                vendor-profit alerts</label
+              >
               <label
                 title="Post auction alerts to your Discord webhook when mega alerts are running."
                 ><input type="checkbox" name="DISCORD_ALERTS_ENABLED" /> Send
@@ -596,10 +736,10 @@
 
         <section class="card span-2 view" data-view="items">
           <div class="page-title">
-            <h2>Desired Items</h2>
+            <h2>Shopping List</h2>
             <span class="muted"
-              >Manage basic items to snipe by price alone
-              (desired_items.json)</span
+              >Search for specific items you commonly buy, then save the exact
+              price you want AAA to watch for</span
             >
             <button
               type="button"
@@ -624,7 +764,7 @@
                 type="text"
                 id="item-search-input"
                 list="item-search-suggest"
-                placeholder="Search items by name (retrieves live list, cached after first search)"
+                placeholder="Search for a specific item to add to your watchlist"
               />
               <datalist id="item-search-suggest"></datalist>
               <button type="button" id="item-search-btn" class="ghost">
@@ -694,7 +834,7 @@
             </div>
             <div class="items-list-panel">
               <div class="items-list-header">
-                <h3>Your Items</h3>
+                <h3>Your Shopping List</h3>
                 <input
                   type="text"
                   id="item-filter-input"
@@ -1069,18 +1209,8 @@
                   />
                 </label>
                 <button type="submit" class="primary">Add Realm</button>
+                <div id="realm-lookup-status" class="muted tiny"></div>
               </form>
-              <div class="import-vertical">
-                <button type="button" class="ghost" id="reset-realm-btn">
-                  Reset Realm List
-                </button>
-                <button type="button" class="ghost" id="remove-realm-btn">
-                  Remove Realm
-                </button>
-                <button type="button" class="ghost" id="remove-all-realms-btn">
-                  Remove All Realms
-                </button>
-              </div>
             </div>
             <div class="items-list-panel">
               <div class="items-list-header">
@@ -1093,6 +1223,44 @@
                 />
               </div>
               <ul class="list" id="realm-list"></ul>
+            </div>
+          </div>
+          <div class="realm-updates-embedded">
+            <div class="page-title realm-updates-head">
+              <div>
+                <h3>Realm Data Updates</h3>
+                <span class="muted"
+                  >Check every saved realm for newer Blizzard AH and TSM market
+                  data</span
+                >
+              </div>
+              <button
+                type="button"
+                class="primary"
+                id="refresh-realm-updates-btn"
+              >
+                Check for Updates
+              </button>
+            </div>
+            <div class="realm-updates-summary" id="realm-updates-summary"></div>
+            <div class="realm-updates-table-wrap">
+              <table class="realm-updates-table">
+                <thead>
+                  <tr>
+                    <th>Source</th>
+                    <th>Region</th>
+                    <th>Realm / dataset</th>
+                    <th>Connected ID</th>
+                    <th>Source updated</th>
+                    <th>Retrieved by AAA</th>
+                    <th>Data age</th>
+                  </tr>
+                </thead>
+                <tbody id="realm-updates-body"></tbody>
+              </table>
+              <div class="realm-updates-empty" id="realm-updates-empty">
+                No realm data has been retrieved yet.
+              </div>
             </div>
           </div>
         </section>
@@ -1169,6 +1337,18 @@
                 placeholder="Search Discord/Details..."
                 autocomplete="off"
               />
+              <label class="alerts-type-filter-label">
+                Find type
+                <select id="alerts-find-type-filter">
+                  <option value="">All find types</option>
+                  <option value="Shopping List">Shopping List</option>
+                  <option value="Vendoring">Vendoring</option>
+                  <option value="Market Scan">Market Scan</option>
+                  <option value="Pets">Pets</option>
+                  <option value="BOE Gear">BOE Gear</option>
+                  <option value="Token">Token</option>
+                </select>
+              </label>
               <button type="button" class="ghost" id="clear-alerts-btn">
                 Clear
               </button>
@@ -1179,6 +1359,553 @@
             class="alerts-stream"
             aria-live="polite"
           ></div>
+        </section>
+
+        <section class="card span-2 view" data-view="vendoring">
+          <div class="page-title realm-updates-head">
+            <div>
+              <h2>Vendoring Results</h2>
+              <span class="muted"
+                >Vendor-profit opportunities found in recent cached realm
+                auction files</span
+              >
+            </div>
+            <button
+              type="button"
+              class="primary"
+              id="copy-auctionator-list-btn"
+              disabled
+            >
+              Copy Auctionator Shopping List
+            </button>
+            <button
+              type="button"
+              class="primary"
+              id="vendor-scan-btn"
+              title="Run one vendor-profit-only scan in AAA using recent cached realm data. This does not send Telegram alerts."
+            >
+              Run Vendor Scan
+            </button>
+          </div>
+          <div class="realm-updates-summary" id="vendoring-summary">
+            Run Vendor Scan to process recent cached realm files without
+            downloading them again.
+          </div>
+          <div class="vendoring-filters">
+            <label>
+              Filter item names
+              <input
+                type="search"
+                id="vendoring-name-filter"
+                class="filter-input"
+                placeholder="Search item names..."
+              />
+            </label>
+            <label>
+              Filter by realm
+              <select id="vendoring-realm-filter">
+                <option value="">All realms</option>
+              </select>
+            </label>
+          </div>
+          <div class="realm-updates-table-wrap">
+            <table class="realm-updates-table vendoring-table">
+              <thead>
+                <tr>
+                  <th>
+                    <input
+                      type="checkbox"
+                      id="select-all-vendoring-results"
+                      aria-label="Select all vendoring results"
+                    />
+                  </th>
+                  <th data-vendoring-sort="itemName">Item</th>
+                  <th data-vendoring-sort="realm">Realm</th>
+                  <th data-vendoring-sort="itemLevel">Item level</th>
+                  <th data-vendoring-sort="buyoutPrice">Buyout / item</th>
+                  <th data-vendoring-sort="quantity">Count at price</th>
+                  <th data-vendoring-sort="vendorPrice">Vendor / item</th>
+                  <th data-vendoring-sort="profit">Profit / item</th>
+                  <th data-vendoring-sort="totalProfit">Total profit</th>
+                  <th data-vendoring-sort="realmProfit">Realm profit</th>
+                  <th
+                    data-vendoring-sort="firstSeenAt"
+                    title="How long ago AAA first observed the oldest auction included in this grouped row"
+                  >
+                    First seen by AAA
+                  </th>
+                  <th data-vendoring-sort="dataPulledAt">Data age</th>
+                </tr>
+              </thead>
+              <tbody id="vendoring-results-body"></tbody>
+            </table>
+            <div class="realm-updates-empty" id="vendoring-results-empty">
+              No vendoring opportunities have been found yet.
+            </div>
+          </div>
+        </section>
+
+        <section class="card span-2 view" data-view="market">
+          <div class="page-title market-page-head">
+            <div>
+              <h2>Market Scan</h2>
+              <span class="muted"
+                >Compare current AAA auction snapshots with TSM market and
+                regional sales data</span
+              >
+            </div>
+            <a
+              class="ghost-link"
+              href="https://tradeskillmaster.com/public-data"
+              target="_blank"
+              rel="noopener noreferrer"
+              >TSM public data</a
+            >
+          </div>
+          <div class="market-workspace-tabs" role="tablist">
+            <button
+              type="button"
+              class="market-workspace-tab active"
+              data-market-panel="browse"
+            >
+              Browse Current Auctions
+            </button>
+            <button
+              type="button"
+              class="market-workspace-tab"
+              data-market-panel="deals"
+            >
+              Deal Scanner
+            </button>
+            <button
+              type="button"
+              class="market-workspace-tab"
+              data-market-panel="dashboard"
+            >
+              Item Dashboard
+            </button>
+            <button
+              type="button"
+              class="market-workspace-tab"
+              data-market-panel="scenarios"
+            >
+              Alert Scenarios
+            </button>
+          </div>
+
+          <div
+            class="market-workspace-panel"
+            data-market-panel-content="browse"
+          >
+            <form id="market-browse-form" class="market-scan-form">
+              <label
+                >Search current auctions<input
+                  id="market-browse-query"
+                  type="search"
+                  placeholder="Item name or item ID"
+              /></label>
+              <label
+                >Item type<select id="market-item-class">
+                  <option value="">All item types</option>
+                </select></label
+              >
+              <label
+                >Subtype<select id="market-item-subclass" disabled>
+                  <option value="">All subtypes</option>
+                </select></label
+              >
+              <label
+                >Maximum results<input
+                  id="market-browse-limit"
+                  type="number"
+                  min="1"
+                  max="2000"
+                  value="500"
+              /></label>
+              <div class="market-scan-actions">
+                <button type="submit" class="primary">
+                  Search current results</button
+                ><button type="button" id="market-refresh-types">
+                  Update item types
+                </button>
+              </div>
+            </form>
+            <div id="market-browse-status" class="realm-updates-summary">
+              Search every retained current realm snapshot. Statistics use each
+              realm's lowest current unit price.
+            </div>
+            <div class="realm-updates-table-wrap">
+              <table class="realm-updates-table market-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="itemName"
+                      >
+                        Item
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="className"
+                      >
+                        Type
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="subclassName"
+                      >
+                        Subtype
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="realmCount"
+                      >
+                        Realms
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="low"
+                      >
+                        Low
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="mean"
+                      >
+                        Mean
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="median"
+                      >
+                        Median
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="high"
+                      >
+                        High
+                      </button>
+                    </th>
+                    <th>Best realm</th>
+                  </tr>
+                </thead>
+                <tbody id="market-browse-results"></tbody>
+              </table>
+              <div class="realm-updates-empty" id="market-browse-empty">
+                Run a search to browse current auctions.
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="market-workspace-panel"
+            data-market-panel-content="deals"
+            hidden
+          >
+            <form
+              id="market-deal-form"
+              class="market-scan-form market-deal-form"
+            >
+              <label>
+                Minimum discount
+                <input
+                  type="number"
+                  id="market-min-discount"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="20"
+                />
+                <small>Percent below the best sell realm's TSM market</small>
+              </label>
+              <label>
+                Minimum estimated profit
+                <div class="wow-money-input">
+                  <input
+                    id="market-min-profit-gold"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value="100"
+                  /><span>g</span>
+                </div>
+                <small>After the 5% AH cut</small>
+              </label>
+              <label>
+                Minimum TSM regional sale rate
+                <input
+                  id="market-min-sale-rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value="1"
+                />
+                <small>Displayed as a percent</small>
+              </label>
+              <label>
+                Maximum results
+                <input
+                  id="market-result-limit"
+                  type="number"
+                  min="1"
+                  max="1000"
+                  step="1"
+                  value="200"
+                />
+              </label>
+              <label>
+                Maximum buyout
+                <div class="wow-money-input">
+                  <input
+                    id="market-max-buyout-gold"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value="0"
+                  /><span>g</span>
+                </div>
+                <small>0 means no maximum</small>
+              </label>
+              <div class="market-scan-actions">
+                <button type="submit" class="primary" id="market-deal-scan-btn">
+                  Discover Random Deals
+                </button>
+                <button type="button" id="market-item-list-scan-btn">
+                  Scan Shopping List
+                </button>
+                <button type="button" id="market-pet-list-scan-btn">
+                  Scan Pet Shopping List
+                </button>
+              </div>
+            </form>
+            <div id="market-scan-status" class="realm-updates-summary">
+              Find underpriced listings across every saved realm using the
+              latest cached AH and TSM data. Save continuous rules under Alert
+              Scenarios.
+            </div>
+            <div id="market-scan-summary" class="market-scan-summary"></div>
+            <div class="market-method-note" id="market-method-note">
+              Market Scan is for discovery: AAA checks every current cached
+              listing, finds the strongest saved realm to sell it on, and ranks
+              deals by estimated profit multiplied by sale rate. Verify the
+              exact item variant before buying; TSM values are base-item
+              aggregates.
+            </div>
+            <div class="realm-updates-table-wrap">
+              <table class="realm-updates-table market-table">
+                <thead id="market-results-head"></thead>
+                <tbody id="market-results-body"></tbody>
+              </table>
+              <div class="realm-updates-empty" id="market-results-empty">
+                No market scan has been run yet.
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="market-workspace-panel"
+            data-market-panel-content="dashboard"
+            hidden
+          >
+            <form id="market-dashboard-form" class="market-scan-form">
+              <label
+                >Item ID<input
+                  id="market-dashboard-item-id"
+                  type="number"
+                  min="1"
+                  placeholder="Enter an item ID"
+              /></label>
+              <div class="market-scan-actions">
+                <button type="submit" class="primary">
+                  Open item dashboard
+                </button>
+              </div>
+            </form>
+            <div id="market-dashboard-status" class="realm-updates-summary">
+              Dashboard history starts when AAA begins tracking an item. Price
+              windows use TSM realm market value when available and the current
+              AH low otherwise.
+            </div>
+            <div id="market-dashboard-content" hidden>
+              <div class="market-dashboard-heading">
+                <div>
+                  <h3 id="market-dashboard-title"></h3>
+                  <span id="market-dashboard-category" class="muted"></span>
+                </div>
+                <a
+                  id="market-dashboard-wowhead"
+                  class="ghost-link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Wowhead</a
+                >
+              </div>
+              <div class="realm-updates-table-wrap">
+                <table class="realm-updates-table market-table">
+                  <thead>
+                    <tr>
+                      <th>Window</th>
+                      <th>Average</th>
+                      <th>Low</th>
+                      <th>High</th>
+                      <th>Samples</th>
+                    </tr>
+                  </thead>
+                  <tbody id="market-dashboard-windows"></tbody>
+                </table>
+              </div>
+              <h3>Realm price history</h3>
+              <div class="realm-updates-table-wrap">
+                <table class="realm-updates-table market-table">
+                  <thead>
+                    <tr>
+                      <th>Realm</th>
+                      <th>24-hour average</th>
+                      <th>7-day average</th>
+                      <th>30-day average</th>
+                      <th>90-day average</th>
+                    </tr>
+                  </thead>
+                  <tbody id="market-dashboard-realms"></tbody>
+                </table>
+              </div>
+              <div class="market-insight-grid">
+                <section>
+                  <h3>Top sales weekdays</h3>
+                  <div
+                    id="market-dashboard-weekdays"
+                    class="market-insight-list"
+                  ></div>
+                </section>
+                <section>
+                  <h3>Best-selling item types by realm</h3>
+                  <div
+                    id="market-sales-insights"
+                    class="market-insight-list"
+                  ></div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="market-workspace-panel"
+            data-market-panel-content="scenarios"
+            hidden
+          >
+            <div class="market-method-note">
+              Save independent rules for any-item Market scans, Shopping List
+              items, or Vendor opportunities. Item overrides use
+              <strong>itemID=discount</strong>, one per line; for example
+              <strong>19019=20</strong> allows that item at 20% under market
+              while the scenario's other items remain at 50%.
+            </div>
+            <form id="alert-scenario-form" class="scenario-form">
+              <input type="hidden" id="alert-scenario-id" />
+              <label
+                >Name<input
+                  id="alert-scenario-name"
+                  required
+                  placeholder="Any item — 50% under market"
+              /></label>
+              <label
+                >Trigger<select id="alert-scenario-type">
+                  <option value="market">Any Market item</option>
+                  <option value="shopping">Shopping List</option>
+                  <option value="vendor">Vendoring</option>
+                </select></label
+              >
+              <label
+                >Minimum discount %<input
+                  id="alert-scenario-discount"
+                  type="number"
+                  min="0"
+                  max="100"
+                  value="50"
+              /></label>
+              <label
+                >Minimum profit (gold)<input
+                  id="alert-scenario-profit"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label
+                >Minimum sale rate %<input
+                  id="alert-scenario-sale-rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value="0"
+              /></label>
+              <label
+                >Maximum buyout (gold)<input
+                  id="alert-scenario-max-buyout"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label
+                >Vendor profit/item (gold)<input
+                  id="alert-scenario-vendor-unit"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label
+                >Vendor profit/realm (gold)<input
+                  id="alert-scenario-vendor-realm"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label class="scenario-overrides"
+                >Item discount overrides<textarea
+                  id="alert-scenario-overrides"
+                  rows="5"
+                  placeholder="19019=20&#10;17204=30"
+                ></textarea>
+              </label>
+              <label class="settings-toggle"
+                ><input id="alert-scenario-enabled" type="checkbox" checked />
+                Enabled when Start Alerts is running</label
+              >
+              <div class="market-scan-actions">
+                <button type="submit" class="primary">Save scenario</button
+                ><button type="button" class="ghost" id="alert-scenario-cancel">
+                  Clear form
+                </button>
+              </div>
+            </form>
+            <div id="alert-scenario-status" class="realm-updates-summary"></div>
+            <div id="alert-scenario-list" class="scenario-list"></div>
+          </div>
         </section>
 
         <section class="card span-2 view" data-view="logs">
@@ -1319,7 +2046,7 @@
             <p class="muted">
               Find item IDs in a wowhead.com item URL, e.g.
               wowhead.com/item=194641 → 194641. You can add more anytime from
-              the Items tab, including bulk import.
+              the Shopping List tab, including bulk import.
             </p>
             <label
               >Item ID

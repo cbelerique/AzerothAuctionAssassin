@@ -4,13 +4,19 @@ contextBridge.exposeInMainWorld("aaa", {
   loadState: () => ipcRenderer.invoke("load-state"),
   saveMegaData: (data) => ipcRenderer.invoke("save-mega-data", data),
   saveItems: (data) => ipcRenderer.invoke("save-items", data),
+  saveAlertScenarios: (data) =>
+    ipcRenderer.invoke("save-alert-scenarios", data),
   importTsmItems: (data) => ipcRenderer.invoke("import-tsm-items", data),
   saveIlvl: (data) => ipcRenderer.invoke("save-ilvl", data),
   savePetIlvl: (data) => ipcRenderer.invoke("save-pet-ilvl", data),
   importJson: (target) => ipcRenderer.invoke("import-json", { target }),
   exportJson: (target) => ipcRenderer.invoke("export-json", { target }),
   runMega: () => ipcRenderer.invoke("run-mega"),
+  sendCondensedAlerts: (payload) =>
+    ipcRenderer.invoke("send-condensed-alerts", payload),
   runDebugScan: () => ipcRenderer.invoke("run-debug-scan"),
+  runVendorScan: () => ipcRenderer.invoke("run-vendor-scan"),
+  runStartupRealmCheck: () => ipcRenderer.invoke("run-startup-realm-check"),
   stopMega: () => ipcRenderer.invoke("stop-mega"),
   onMegaLog: (callback) => {
     const handler = (_event, line) => callback(line)
@@ -27,9 +33,53 @@ contextBridge.exposeInMainWorld("aaa", {
     ipcRenderer.on("mega-exit", handler)
     return () => ipcRenderer.removeListener("mega-exit", handler)
   },
+  onCondensedAlertCycle: (callback) => {
+    const handler = (_event, payload) => callback(payload)
+    ipcRenderer.on("condensed-alert-cycle", handler)
+    return () => ipcRenderer.removeListener("condensed-alert-cycle", handler)
+  },
   loadRealmLists: () => ipcRenderer.invoke("load-realm-lists"),
+  loadRealmUpdates: () => ipcRenderer.invoke("load-realm-updates"),
+  onRealmUpdate: (callback) => {
+    const handler = (_event, update) => callback(update)
+    ipcRenderer.on("realm-update", handler)
+    return () => ipcRenderer.removeListener("realm-update", handler)
+  },
   saveRealmList: (region, realms) =>
     ipcRenderer.invoke("save-realm-list", region, realms),
+  resolveRealm: (region, realmName) =>
+    ipcRenderer.invoke("resolve-realm", { region, realmName }),
+  refreshRealmAuctions: (region, realmName, connectedRealmId) =>
+    ipcRenderer.invoke("refresh-realm-auctions", {
+      region,
+      realmName,
+      connectedRealmId,
+    }),
+  scanTsmMarket: (region, itemId, forceRefresh = false) =>
+    ipcRenderer.invoke("scan-tsm-market", {
+      region,
+      itemId,
+      forceRefresh,
+    }),
+  scanTsmDeals: (payload) => ipcRenderer.invoke("scan-tsm-deals", payload),
+  browseCurrentMarket: (payload) =>
+    ipcRenderer.invoke("browse-current-market", payload),
+  refreshItemMetadata: (payload) =>
+    ipcRenderer.invoke("refresh-item-metadata", payload),
+  refreshItemMetadataBatch: (payload) =>
+    ipcRenderer.invoke("refresh-item-metadata-batch", payload),
+  captureMarketMetrics: (payload) =>
+    ipcRenderer.invoke("capture-market-metrics", payload),
+  getMarketDashboard: (payload) =>
+    ipcRenderer.invoke("get-market-dashboard", payload),
+  getMarketSalesInsights: (payload) =>
+    ipcRenderer.invoke("get-market-sales-insights", payload),
+  scanMarketShoppingList: (payload) =>
+    ipcRenderer.invoke("scan-market-shopping-list", payload),
+  scanVendorCache: (payload) =>
+    ipcRenderer.invoke("scan-vendor-cache", payload),
+  refreshTsmMarketData: (region) =>
+    ipcRenderer.invoke("refresh-tsm-market-data", { region }),
   resetMegaData: () => ipcRenderer.invoke("reset-mega-data"),
   resetItems: () => ipcRenderer.invoke("reset-items"),
   resetIlvl: () => ipcRenderer.invoke("reset-ilvl"),
