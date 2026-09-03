@@ -1993,7 +1993,17 @@ const ahMinIlvl = getElement("ah-min-ilvl")
 const ahMaxIlvl = getElement("ah-max-ilvl")
 const ahLimit = getElement("ah-limit")
 const ahListCheckboxes = getElement("ah-list-checkboxes")
+const ahOpenFilters = getElement("ah-open-filters")
+const ahCloseFilters = getElement("ah-close-filters")
+const ahFilterDrawer = getElement("ah-filter-drawer")
+const ahFilterCount = getElement("ah-filter-count")
+const ahOpenLists = getElement("ah-open-lists")
+const ahListFilter = getElement("ah-list-filter")
 const ahManageLists = getElement("ah-manage-lists")
+const ahManageRules = getElement("ah-manage-rules")
+const ahCloseRules = getElement("ah-close-rules")
+const ahRulesDrawer = getElement("ah-rules-drawer")
+const ahDrawerBackdrop = getElement("ah-drawer-backdrop")
 const ahReset = getElement("ah-reset")
 const ahApply = getElement("ah-apply")
 const ahRefresh = getElement("ah-refresh")
@@ -2262,6 +2272,7 @@ function setRunning(running) {
 }
 
 function showView(view) {
+  if (view !== "market") closeAhDrawers()
   document
     .querySelectorAll(".view")
     .forEach((node) =>
@@ -5688,7 +5699,7 @@ function ahFilterPayload() {
 function renderAhActiveFilters() {
   if (!ahActiveFilters) return
   ahActiveFilters.replaceChildren()
-  const chips = [AH_MODE_TITLES[ahMode]]
+  const chips = []
   const textValues = [
     [ahQuery?.value, `Search: ${ahQuery?.value}`],
     [
@@ -5726,6 +5737,38 @@ function renderAhActiveFilters() {
     chip.textContent = label
     ahActiveFilters.appendChild(chip)
   }
+  ahActiveFilters.hidden = chips.length === 0
+  const activeCount = chips.length
+  if (ahFilterCount) {
+    ahFilterCount.textContent = String(activeCount)
+    ahFilterCount.hidden = activeCount === 0
+  }
+}
+
+function closeAhDrawers() {
+  for (const drawer of [ahFilterDrawer, ahListManager, ahRulesDrawer]) {
+    if (drawer) drawer.hidden = true
+  }
+  if (ahDrawerBackdrop) ahDrawerBackdrop.hidden = true
+  document.body.classList.remove("ah-drawer-open")
+  for (const trigger of [
+    ahOpenFilters,
+    ahOpenLists,
+    ahManageLists,
+    ahManageRules,
+  ]) {
+    trigger?.setAttribute("aria-expanded", "false")
+  }
+}
+
+function openAhDrawer(drawer, trigger) {
+  closeAhDrawers()
+  if (!drawer) return
+  drawer.hidden = false
+  if (ahDrawerBackdrop) ahDrawerBackdrop.hidden = false
+  document.body.classList.add("ah-drawer-open")
+  trigger?.setAttribute("aria-expanded", "true")
+  drawer.querySelector('input:not([type="hidden"]), select, button')?.focus()
 }
 
 function setAhBusy(busy) {
@@ -6077,6 +6120,12 @@ function setupAuctionHouseEvents() {
   ahInitialized = true
   ahFilterForm?.addEventListener("submit", (event) => {
     event.preventDefault()
+    closeAhDrawers()
+    runAuctionHouseQuery()
+  })
+  ahQuery?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return
+    event.preventDefault()
     runAuctionHouseQuery()
   })
   ahRefresh?.addEventListener("click", runAuctionHouseQuery)
@@ -6084,11 +6133,6 @@ function setupAuctionHouseEvents() {
     delete ahClass.dataset.pendingValue
     delete ahSubclass.dataset.pendingValue
     populateAhSubtypes()
-    renderAhActiveFilters()
-  })
-  ahListCheckboxes?.addEventListener("change", () => {
-    renderAhActiveFilters()
-    saveAhView()
   })
   for (const button of ahModeButtons) {
     button.addEventListener("click", () => {
@@ -6123,15 +6167,36 @@ function setupAuctionHouseEvents() {
     ahResultTitle.textContent = AH_MODE_TITLES.all
     localStorage.removeItem(AH_VIEW_STORAGE_KEY)
     populateAhSubtypes()
+    closeAhDrawers()
     runAuctionHouseQuery()
   })
+  ahOpenFilters?.addEventListener("click", () => {
+    openAhDrawer(ahFilterDrawer, ahOpenFilters)
+  })
+  ahOpenLists?.addEventListener("click", () => {
+    openAhDrawer(ahFilterDrawer, ahOpenLists)
+    ahListFilter?.scrollIntoView({ block: "center" })
+    ahListCheckboxes?.querySelector("input")?.focus()
+  })
+  ahCloseFilters?.addEventListener("click", closeAhDrawers)
   ahManageLists?.addEventListener("click", () => {
-    ahListManager.hidden = false
+    openAhDrawer(ahListManager, ahManageLists)
     renderShoppingListManager()
     fetchItemNames().then(renderShoppingListManager)
   })
-  ahCloseLists?.addEventListener("click", () => {
-    ahListManager.hidden = true
+  ahCloseLists?.addEventListener("click", closeAhDrawers)
+  ahManageRules?.addEventListener("click", () => {
+    openAhDrawer(ahRulesDrawer, ahManageRules)
+  })
+  ahCloseRules?.addEventListener("click", closeAhDrawers)
+  ahDrawerBackdrop?.addEventListener("click", closeAhDrawers)
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      document.body.classList.contains("ah-drawer-open")
+    ) {
+      closeAhDrawers()
+    }
   })
   ahCreateListForm?.addEventListener("submit", async (event) => {
     event.preventDefault()

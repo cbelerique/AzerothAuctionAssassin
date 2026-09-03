@@ -1467,41 +1467,86 @@
             >
           </div>
           <section class="ah-workspace" id="ah-workspace">
-            <div class="ah-mode-bar" role="group" aria-label="Auction logic">
-              <button type="button" class="ah-mode active" data-ah-mode="all">
-                Full Auction House
-                <small>Every current listing</small>
-              </button>
-              <button type="button" class="ah-mode" data-ah-mode="market">
-                Market Deals
-                <small>Profitable against TSM</small>
-              </button>
-              <button type="button" class="ah-mode" data-ah-mode="vendor">
-                Vendoring
-                <small>Sell directly to a vendor</small>
-              </button>
+            <div class="ah-command-bar">
+              <div class="ah-mode-bar" role="group" aria-label="Auction logic">
+                <button type="button" class="ah-mode active" data-ah-mode="all">
+                  AH
+                </button>
+                <button type="button" class="ah-mode" data-ah-mode="market">
+                  Market
+                </button>
+                <button type="button" class="ah-mode" data-ah-mode="vendor">
+                  Vendor
+                </button>
+              </div>
+              <label class="ah-quick-search">
+                <span class="visually-hidden">Search auctions</span>
+                <input
+                  id="ah-query"
+                  form="ah-filter-form"
+                  type="search"
+                  placeholder="Search item name or ID"
+                />
+              </label>
+              <div class="ah-command-actions">
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-open-filters"
+                  aria-controls="ah-filter-drawer"
+                  aria-expanded="false"
+                >
+                  Filters
+                  <span id="ah-filter-count" class="ah-count" hidden></span>
+                </button>
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-open-lists"
+                  aria-controls="ah-filter-drawer"
+                  aria-expanded="false"
+                >
+                  Lists
+                </button>
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-manage-rules"
+                  aria-controls="ah-rules-drawer"
+                  aria-expanded="false"
+                >
+                  Saved rules
+                </button>
+                <button type="button" class="ghost compact" id="ah-refresh">
+                  Refresh
+                </button>
+              </div>
             </div>
 
             <div class="ah-main-layout">
-              <aside class="ah-filter-panel">
+              <aside
+                class="ah-filter-panel ah-drawer"
+                id="ah-filter-drawer"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="ah-filter-title"
+                hidden
+              >
                 <div class="ah-panel-heading">
                   <div>
-                    <h3>Filter auctions</h3>
+                    <h3 id="ah-filter-title">Filter auctions</h3>
                     <small>Every active filter is combined.</small>
                   </div>
-                  <button type="button" class="ghost compact" id="ah-reset">
-                    Reset
+                  <button
+                    type="button"
+                    class="ghost compact"
+                    id="ah-close-filters"
+                    aria-label="Close filters"
+                  >
+                    Close
                   </button>
                 </div>
                 <form id="ah-filter-form">
-                  <label class="ah-field-wide"
-                    >Item name or ID
-                    <input
-                      id="ah-query"
-                      type="search"
-                      placeholder="Search the entire AH"
-                    />
-                  </label>
                   <div class="ah-field-grid">
                     <label
                       >Realm<select id="ah-realm">
@@ -1596,15 +1641,17 @@
                     </div>
                   </details>
 
-                  <fieldset class="ah-list-filter">
+                  <fieldset class="ah-list-filter" id="ah-list-filter">
                     <div class="ah-list-filter-head">
                       <legend>Shopping lists</legend>
                       <button
                         type="button"
                         class="market-inline-action"
                         id="ah-manage-lists"
+                        aria-controls="ah-list-manager"
+                        aria-expanded="false"
                       >
-                        Manage lists
+                        Manage
                       </button>
                     </div>
                     <div id="ah-list-checkboxes" class="ah-list-checkboxes">
@@ -1623,8 +1670,11 @@
                         <option value="2500">2,500</option>
                       </select></label
                     >
+                    <button type="button" class="ghost" id="ah-reset">
+                      Reset
+                    </button>
                     <button type="submit" class="primary" id="ah-apply">
-                      Apply filters
+                      Show results
                     </button>
                   </div>
                 </form>
@@ -1638,9 +1688,6 @@
                       Loading your saved view…
                     </div>
                   </div>
-                  <button type="button" class="ghost" id="ah-refresh">
-                    Refresh results
-                  </button>
                 </div>
                 <div id="ah-active-filters" class="ah-filter-chips"></div>
                 <div class="realm-updates-table-wrap ah-table-wrap">
@@ -1655,10 +1702,17 @@
               </div>
             </div>
 
-            <section class="ah-list-manager" id="ah-list-manager" hidden>
+            <section
+              class="ah-list-manager ah-drawer ah-drawer-wide"
+              id="ah-list-manager"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="ah-list-title"
+              hidden
+            >
               <div class="ah-panel-heading">
                 <div>
-                  <h3>Shopping list manager</h3>
+                  <h3 id="ah-list-title">Shopping list manager</h3>
                   <small
                     >Keep different buying goals separate, then combine any
                     lists in the Auction House filters.</small
@@ -1738,6 +1792,13 @@
                 </div>
               </div>
             </section>
+            <button
+              type="button"
+              class="ah-drawer-backdrop"
+              id="ah-drawer-backdrop"
+              aria-label="Close open panel"
+              hidden
+            ></button>
           </section>
           <div class="market-workspace-tabs" role="tablist">
             <button
@@ -2091,16 +2152,24 @@
           </div>
 
           <div
-            class="market-workspace-panel"
+            class="market-workspace-panel ah-drawer ah-rules-drawer ah-drawer-wide"
             data-market-panel-content="scenarios"
+            id="ah-rules-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ah-rules-title"
+            hidden
           >
             <div class="page-title">
               <div>
-                <h3>Saved alert rules</h3>
+                <h3 id="ah-rules-title">Saved alert rules</h3>
                 <span class="muted"
                   >These run only while Start Alerts is active.</span
                 >
               </div>
+              <button type="button" class="ghost compact" id="ah-close-rules">
+                Close
+              </button>
             </div>
             <div class="market-method-note">
               Save independent rules for any-item Market scans, Shopping List
