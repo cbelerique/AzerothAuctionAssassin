@@ -19,7 +19,7 @@ const vendoringResults = new Map()
 const selectedVendoringResults = new Set()
 const vendoringSort = { column: "profit", direction: "desc" }
 
-const ALERT_VIEW_MODES = ["sheet", "discord", "details"]
+const ALERT_VIEW_MODES = ["sheet", "details"]
 
 const SHEET_COL_PAGE_SIZE = 15
 const SHEET_COLUMN_ORDER_STORAGE_KEY = "aaa-alerts-sheet-column-order"
@@ -94,8 +94,8 @@ function loadStoredAlertsViewMode() {
   if (v === "table") {
     return "details"
   }
-  if (v === "cards") {
-    return "discord"
+  if (v === "cards" || v === "discord") {
+    return "details"
   }
   return "sheet"
 }
@@ -702,7 +702,9 @@ function classifyAlertFindType(embed, row = {}) {
       : String(row.find_type)
   }
   const title = String(embed?.title || "")
-  if (/VENDOR PROFIT/i.test(title) || row.vendor_unit_price) return "Vendoring"
+  if (/VENDOR(?:ING| PROFIT)/i.test(title) || row.vendor_unit_price) {
+    return "Vendoring"
+  }
   if (/MARKET SCAN/i.test(title) || row.market_scan) return "Market Scan"
   if (/TOKEN/i.test(title)) return "Token"
   if (row.petID || row.pet_level) return "Pets"
@@ -1634,8 +1636,7 @@ function refreshAlertsSearchUi() {
   if (!input) return
   input.value = alertsStreamSearchRaw
   input.disabled = alertsViewMode === "sheet"
-  input.placeholder =
-    alertsViewMode === "sheet" ? "" : "Search Discord/Details..."
+  input.placeholder = alertsViewMode === "sheet" ? "" : "Search alerts..."
 }
 
 function buildAlertElement(embed, mode) {
@@ -1940,6 +1941,10 @@ const realmUpdatesBody = getElement("realm-updates-body")
 const realmUpdatesEmpty = getElement("realm-updates-empty")
 const realmUpdatesSummary = getElement("realm-updates-summary")
 const refreshRealmUpdatesBtn = getElement("refresh-realm-updates-btn")
+const openRealmManager = getElement("open-realm-manager")
+const closeRealmManager = getElement("close-realm-manager")
+const realmManagementDrawer = getElement("realm-management-drawer")
+const realmDrawerBackdrop = getElement("realm-drawer-backdrop")
 const vendoringResultsBody = getElement("vendoring-results-body")
 const vendoringResultsEmpty = getElement("vendoring-results-empty")
 const vendoringSummary = getElement("vendoring-summary")
@@ -1998,7 +2003,12 @@ const ahCloseFilters = getElement("ah-close-filters")
 const ahFilterDrawer = getElement("ah-filter-drawer")
 const ahFilterCount = getElement("ah-filter-count")
 const ahOpenLists = getElement("ah-open-lists")
-const ahListFilter = getElement("ah-list-filter")
+const ahListCount = getElement("ah-list-count")
+const ahListSelector = getElement("ah-list-selector")
+const ahCloseListSelector = getElement("ah-close-list-selector")
+const ahSelectAllLists = getElement("ah-select-all-lists")
+const ahClearAllLists = getElement("ah-clear-all-lists")
+const ahApplyLists = getElement("ah-apply-lists")
 const ahManageLists = getElement("ah-manage-lists")
 const ahManageRules = getElement("ah-manage-rules")
 const ahCloseRules = getElement("ah-close-rules")
@@ -2273,6 +2283,7 @@ function setRunning(running) {
 
 function showView(view) {
   if (view !== "market") closeAhDrawers()
+  if (view !== "realms") closeRealmManagement()
   document
     .querySelectorAll(".view")
     .forEach((node) =>
@@ -2371,12 +2382,10 @@ function setupSettingsTabs() {
     "SHOW_BID_PRICES",
   ])
   const notificationNames = new Set([
-    "MEGA_WEBHOOK_URL",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
     "MAX_IN_APP_ALERTS",
     "MAX_TELEGRAM_MESSAGES_PER_30_SECONDS",
-    "DISCORD_ALERTS_ENABLED",
     "TELEGRAM_ALERTS_ENABLED",
     "IN_APP_ALERTS_ENABLED",
     "ALERT_SOUND_ENABLED",
@@ -3175,8 +3184,6 @@ function renderMegaForm(data) {
     if (el.type === "checkbox") {
       if (el.name === "USE_POST_MIDNIGHT_ILVL") {
         el.checked = Boolean(data[el.name] ?? true)
-      } else if (el.name === "DISCORD_ALERTS_ENABLED") {
-        el.checked = Boolean(data[el.name] ?? false)
       } else if (el.name === "TELEGRAM_ALERTS_ENABLED") {
         el.checked = Boolean(data[el.name] ?? true)
       } else if (el.name === "IN_APP_ALERTS_ENABLED") {
@@ -4176,12 +4183,11 @@ async function saveMegaData(skipValidation = false, options = {}) {
   const data = readMegaForm()
 
   if (!skipValidation) {
-    const discordOn = Boolean(data.DISCORD_ALERTS_ENABLED)
     const telegramOn = Boolean(data.TELEGRAM_ALERTS_ENABLED)
     const inAppOn = Boolean(data.IN_APP_ALERTS_ENABLED)
-    if (!options.vendorOnly && !discordOn && !telegramOn && !inAppOn) {
+    if (!options.vendorOnly && !telegramOn && !inAppOn) {
       showToast(
-        "Enable at least one: Send alerts to Discord, Send alerts to Telegram, or Show alerts in the app.",
+        "Enable at least one: Send alerts to Telegram or Show alerts in the app.",
         "error"
       )
       return false
@@ -4208,28 +4214,9 @@ async function saveMegaData(skipValidation = false, options = {}) {
         return false
       }
       if (value.length < 20) {
-        const errorMsg = `${label} value is invalid. Contact the devs on discord.`
+        const errorMsg = `${label} appears to be invalid.`
         showToast(errorMsg, "error")
         field?.focus()
-        return false
-      }
-    }
-
-    if (discordOn) {
-      const wh = (data.MEGA_WEBHOOK_URL || "").trim()
-      if (!wh) {
-        showToast(
-          "Discord Webhook URL cannot be empty when Discord alerts are enabled.",
-          "error"
-        )
-        megaForm.MEGA_WEBHOOK_URL?.focus()
-        return false
-      }
-      if (wh.length < 20) {
-        const errorMsg =
-          "Discord Webhook URL value is invalid. Contact the devs on discord."
-        showToast(errorMsg, "error")
-        megaForm.MEGA_WEBHOOK_URL?.focus()
         return false
       }
     }
@@ -4255,8 +4242,7 @@ async function saveMegaData(skipValidation = false, options = {}) {
       requiredApiFields.WOW_CLIENT_ID.value ===
       requiredApiFields.WOW_CLIENT_SECRET.value
     ) {
-      const errorMsg =
-        "Client ID and Secret cannot be the same value. Read the wiki:\n\nhttps://github.com/ff14-advanced-market-search/AzerothAuctionAssassin/wiki/Installation-Guide#4-go-to-httpsdevelopbattlenetaccessclients-and-create-a-client-get-the-blizzard-oauth-client-and-secret-ids--you-will-use-these-values-for-the-wow_client_id-and-wow_client_secret-later-on"
+      const errorMsg = "Client ID and Secret cannot be the same value."
       showToast(errorMsg, "error")
       megaForm.WOW_CLIENT_SECRET.focus()
       return false
@@ -5088,6 +5074,8 @@ async function launchAlertRun(run, options = {}) {
 }
 
 startBtn.addEventListener("click", async () => {
+  continuousMarketFindingsSeen.clear()
+  continuousVendorFindingsSeen.clear()
   await launchAlertRun(() => window.aaa.runMega())
 })
 
@@ -5727,6 +5715,7 @@ function renderAhActiveFilters() {
   for (const [enabled, label] of textValues) {
     if (String(enabled || "").trim()) chips.push(label)
   }
+  const filterCount = chips.length
   const selected = new Set(selectedAhListIds())
   for (const list of state.shoppingLists?.lists || []) {
     if (selected.has(list.id)) chips.push(`List: ${list.name}`)
@@ -5738,15 +5727,23 @@ function renderAhActiveFilters() {
     ahActiveFilters.appendChild(chip)
   }
   ahActiveFilters.hidden = chips.length === 0
-  const activeCount = chips.length
   if (ahFilterCount) {
-    ahFilterCount.textContent = String(activeCount)
-    ahFilterCount.hidden = activeCount === 0
+    ahFilterCount.textContent = String(filterCount)
+    ahFilterCount.hidden = filterCount === 0
+  }
+  if (ahListCount) {
+    ahListCount.textContent = String(selected.size)
+    ahListCount.hidden = selected.size === 0
   }
 }
 
 function closeAhDrawers() {
-  for (const drawer of [ahFilterDrawer, ahListManager, ahRulesDrawer]) {
+  for (const drawer of [
+    ahFilterDrawer,
+    ahListSelector,
+    ahListManager,
+    ahRulesDrawer,
+  ]) {
     if (drawer) drawer.hidden = true
   }
   if (ahDrawerBackdrop) ahDrawerBackdrop.hidden = true
@@ -5799,17 +5796,16 @@ function ahResultColumns() {
     },
     {
       key: "className",
-      label: "Type",
-      display: (row) => marketCell(row.className || "Unclassified"),
-    },
-    {
-      key: "subclassName",
-      label: "Subtype",
-      display: (row) => marketCell(row.subclassName || "—"),
+      label: "Type / Subtype",
+      display: (row) =>
+        marketCell(
+          row.className || "Unclassified",
+          row.subclassName || "No subtype"
+        ),
     },
     {
       key: "itemLevel",
-      label: "Item level",
+      label: "iLvl",
       display: (row) => marketCell(row.itemLevel || "Base"),
     },
     {
@@ -5818,18 +5814,18 @@ function ahResultColumns() {
       display: (row) =>
         marketCell(
           formatMarketCopper(row.buyout),
-          `Across realms: ${formatMarketCopper(
+          `Low: ${formatMarketCopper(
             row.currentLow
-          )} low · ${formatMarketCopper(
+          )}\nMean: ${formatMarketCopper(
             row.currentMean
-          )} mean · ${formatMarketCopper(
+          )}\nMedian: ${formatMarketCopper(
             row.currentMedian
-          )} median · ${formatMarketCopper(row.currentHigh)} high`
+          )}\nHigh: ${formatMarketCopper(row.currentHigh)}`
         ),
     },
     {
       key: "quantity",
-      label: "Quantity",
+      label: "QTY",
       display: (row) =>
         marketCell(
           Number(row.quantity).toLocaleString(),
@@ -6174,11 +6170,33 @@ function setupAuctionHouseEvents() {
     openAhDrawer(ahFilterDrawer, ahOpenFilters)
   })
   ahOpenLists?.addEventListener("click", () => {
-    openAhDrawer(ahFilterDrawer, ahOpenLists)
-    ahListFilter?.scrollIntoView({ block: "center" })
+    openAhDrawer(ahListSelector, ahOpenLists)
     ahListCheckboxes?.querySelector("input")?.focus()
   })
   ahCloseFilters?.addEventListener("click", closeAhDrawers)
+  ahCloseListSelector?.addEventListener("click", closeAhDrawers)
+  ahListCheckboxes?.addEventListener("change", () => {
+    saveAhView()
+    renderAhActiveFilters()
+  })
+  ahSelectAllLists?.addEventListener("click", () => {
+    ahListCheckboxes?.querySelectorAll("[data-ah-list-id]").forEach((input) => {
+      input.checked = true
+    })
+    saveAhView()
+    renderAhActiveFilters()
+  })
+  ahClearAllLists?.addEventListener("click", () => {
+    ahListCheckboxes?.querySelectorAll("[data-ah-list-id]").forEach((input) => {
+      input.checked = false
+    })
+    saveAhView()
+    renderAhActiveFilters()
+  })
+  ahApplyLists?.addEventListener("click", () => {
+    closeAhDrawers()
+    runAuctionHouseQuery()
+  })
   ahManageLists?.addEventListener("click", () => {
     openAhDrawer(ahListManager, ahManageLists)
     renderShoppingListManager()
@@ -7178,22 +7196,6 @@ function buildMarketAlertField(deal) {
   }
 }
 
-function buildVendorAlertField(row) {
-  return {
-    name: row.itemName,
-    inline: true,
-    value: [
-      `Realm: ${marketRealmNames(row.realmNames)}`,
-      `Buy: ${formatMarketCopper(row.unitBuyout)}`,
-      `Vendor Buy: ${formatMarketCopper(row.vendorUnitPrice)}`,
-      `Count at this price: ${Number(row.quantity || 0).toLocaleString()}`,
-      compactItemLinks(row.itemId),
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  }
-}
-
 function buildCondensedAlertFields(rows, makeField, characterBudget = 4800) {
   const fields = []
   let characters = 0
@@ -7249,7 +7251,7 @@ function buildContinuousMarketEmbed(result, deals, scenarioNames = []) {
     description: `${deals.length.toLocaleString()} new finding${
       deals.length === 1 ? "" : "s"
     }; showing the top ${fields.length}.${
-      scenarioNames.length ? ` Rules: ${scenarioNames.join(", ")}.` : ""
+      scenarioNames.length ? `\n\nRules: ${scenarioNames.join(", ")}.` : ""
     }`,
     color: 0x4ea7ff,
     fields,
@@ -7258,21 +7260,30 @@ function buildContinuousMarketEmbed(result, deals, scenarioNames = []) {
 }
 
 function buildContinuousVendorEmbed(result, rows, scenarioNames = []) {
-  const fields = buildCondensedAlertFields(rows, buildVendorAlertField)
+  const realms = new Map()
+  for (const row of rows) {
+    const key = String(row.realmId || marketRealmNames(row.realmNames))
+    if (!realms.has(key)) realms.set(key, marketRealmNames(row.realmNames))
+  }
+  const names = Array.from(realms.values()).sort((left, right) =>
+    left.localeCompare(right)
+  )
   return {
-    title: `${result.region} VENDOR PROFIT FOUND!`,
-    description: `${rows.length.toLocaleString()} new finding${
-      rows.length === 1 ? "" : "s"
-    }; showing the top ${fields.length}.${
-      scenarioNames.length ? ` Rules: ${scenarioNames.join(", ")}.` : ""
+    title: `${result.region} VENDORING REQUIREMENTS MET`,
+    description: `Your vendoring requirements were met for ${
+      names.length
+    } realm${names.length === 1 ? "" : "s"}:\n${names
+      .map((name) => `• ${name}`)
+      .join("\n")}${
+      scenarioNames.length ? `\n\nRules: ${scenarioNames.join(", ")}.` : ""
     }`,
     color: 0x4ad295,
-    fields,
+    fields: [],
     timestamp: new Date().toISOString(),
   }
 }
 
-async function runContinuousAlertCycle({ monitorId } = {}) {
+async function runContinuousAlertCycle({ monitorId, initial = false } = {}) {
   if (!monitorId || continuousAlertCycleRunning) return
   continuousAlertCycleRunning = true
   const config = state.megaData || {}
@@ -7281,12 +7292,24 @@ async function runContinuousAlertCycle({ monitorId } = {}) {
     appendLog(
       "Checking for new AH and TSM data before rerunning alert filters…\n"
     )
-    await refreshAllRealmData({
+    const refreshResult = await refreshAllRealmData({
       quiet: true,
       regionOverride: region,
       forceAh: true,
     })
     if (!state.processRunning) return
+    const hasNewData = Boolean(
+      initial ||
+        Number(refreshResult?.tsmResult?.updated || 0) > 0 ||
+        (refreshResult?.ahResults || []).some(
+          (result) => result?.success && !result?.upToDate
+        )
+    )
+    if (!hasNewData) {
+      appendLog("No newer AH or TSM feed was available yet.\n")
+      return
+    }
+    ahData = null
     const embeds = []
 
     const savedScenarios = Array.isArray(state.alertScenarios)
@@ -7426,6 +7449,10 @@ async function runContinuousAlertCycle({ monitorId } = {}) {
           Number(delivery?.sent || 0) === 1 ? "" : "s"
         } sent.\n`
       )
+    }
+    const auctionView = document.querySelector('.view[data-view="market"]')
+    if (auctionView?.classList.contains("active") && !ahRunning) {
+      runAuctionHouseQuery()
     }
   } catch (error) {
     appendLog(`Condensed alert cycle failed: ${error.message || error}\n`)
@@ -7853,6 +7880,23 @@ function renderRealmList() {
   }
 }
 
+function openRealmManagement() {
+  if (!realmManagementDrawer) return
+  renderRealmList()
+  realmManagementDrawer.hidden = false
+  if (realmDrawerBackdrop) realmDrawerBackdrop.hidden = false
+  document.body.classList.add("realm-drawer-open")
+  openRealmManager?.setAttribute("aria-expanded", "true")
+  realmManagementDrawer.querySelector("select, input, button")?.focus()
+}
+
+function closeRealmManagement() {
+  if (realmManagementDrawer) realmManagementDrawer.hidden = true
+  if (realmDrawerBackdrop) realmDrawerBackdrop.hidden = true
+  document.body.classList.remove("realm-drawer-open")
+  openRealmManager?.setAttribute("aria-expanded", "false")
+}
+
 async function loadRealmLists() {
   try {
     const lists = await window.aaa.loadRealmLists()
@@ -8017,6 +8061,15 @@ realmRegionSelect?.addEventListener("change", () => {
 
 realmFilterInput?.addEventListener("input", () => {
   renderRealmList()
+})
+
+openRealmManager?.addEventListener("click", openRealmManagement)
+closeRealmManager?.addEventListener("click", closeRealmManagement)
+realmDrawerBackdrop?.addEventListener("click", closeRealmManagement)
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !realmManagementDrawer?.hidden) {
+    closeRealmManagement()
+  }
 })
 
 resetRealmBtn?.addEventListener("click", () => {
@@ -8350,17 +8403,32 @@ async function refreshAllRealmData({
 
 refreshRealmUpdatesBtn?.addEventListener("click", () => refreshAllRealmData())
 
-setInterval(
-  () => {
-    if (!Boolean(state.megaData?.AUTO_REFRESH_MARKET_DATA ?? true)) return
-    if (state.processRunning) return
-    refreshAllRealmData({
-      quiet: true,
-      regionOverride: state.megaData?.WOW_REGION || "EU",
-    })
-  },
-  5 * 60 * 1000
-)
+function shouldCheckFeedWindow() {
+  const region = String(state.megaData?.WOW_REGION || "EU").toUpperCase()
+  let latest = 0
+  for (const update of Object.values(state.realmUpdates || {})) {
+    if (!/blizzard/i.test(String(update?.source || ""))) continue
+    if (String(update?.region || "").toUpperCase() !== region) continue
+    const value = new Date(
+      update?.lastUploadTimeRaw || update?.retrievedAt || ""
+    ).getTime()
+    if (Number.isFinite(value)) latest = Math.max(latest, value)
+  }
+  if (!latest) return true
+  const elapsed = Date.now() - latest
+  if (elapsed < 59 * 60 * 1000) return false
+  const phase = elapsed % (60 * 60 * 1000)
+  return phase >= 59 * 60 * 1000 || phase <= 60 * 1000
+}
+
+setInterval(() => {
+  if (!Boolean(state.megaData?.AUTO_REFRESH_MARKET_DATA ?? true)) return
+  if (state.processRunning || !shouldCheckFeedWindow()) return
+  refreshAllRealmData({
+    quiet: true,
+    regionOverride: state.megaData?.WOW_REGION || "EU",
+  })
+}, 30 * 1000)
 
 setInterval(() => {
   const realmView = document.querySelector('.view[data-view="realms"]')
@@ -8503,7 +8571,6 @@ const ONBOARDING_STEPS = [
   "item",
   "finish",
 ]
-const ONBOARDING_DISMISSED_KEY = "aaa-onboarding-dismissed"
 let onboardingStepIndex = 0
 
 function onboardingEl(id) {
@@ -8577,20 +8644,15 @@ function openOnboarding() {
 function closeOnboarding() {
   const overlay = onboardingEl("onboarding-overlay")
   if (overlay) overlay.style.display = "none"
-  try {
-    localStorage.setItem(ONBOARDING_DISMISSED_KEY, "1")
-  } catch {
-    // ignore quota / private mode
-  }
 }
 
 function shouldAutoLaunchOnboarding() {
-  try {
-    if (localStorage.getItem(ONBOARDING_DISMISSED_KEY)) return false
-  } catch {
-    // ignore, fall through and offer the wizard anyway
-  }
-  return !String(state.megaData.WOW_CLIENT_ID || "").trim()
+  return [
+    state.megaData.WOW_CLIENT_ID,
+    state.megaData.WOW_CLIENT_SECRET,
+    state.megaData.TELEGRAM_BOT_TOKEN,
+    state.megaData.TELEGRAM_CHAT_ID,
+  ].every((value) => !String(value || "").trim())
 }
 
 async function onboardingValidateBlizzard() {
@@ -8775,7 +8837,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       15000
     )
   }
-  showView("home")
+  showView("market")
   updateNavigationButtons()
   checkForUpdates()
   setupSensitiveFieldToggles()

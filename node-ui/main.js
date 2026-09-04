@@ -26,6 +26,10 @@ const {
   auctionSourceUrl,
   resolveAuctionSource,
 } = require("./blizzard-auction-source")
+const {
+  isFeedPollingWindow,
+  latestBlizzardUpdateTime,
+} = require("./feed-monitor")
 
 // Get current app version
 const CURRENT_VERSION = require("../package.json").version
@@ -1378,18 +1382,34 @@ function setupIpc() {
     }
   }
 
-  const requestCondensedAlertCycle = () => {
+  const requestCondensedAlertCycle = (details = {}) => {
     if (!activeCondensedMonitorId) return
     BrowserWindow.getAllWindows().forEach((win) =>
       win.webContents.send("condensed-alert-cycle", {
         monitorId: activeCondensedMonitorId,
+        ...details,
       })
     )
   }
 
+  const checkCondensedFeedWindow = () => {
+    if (!activeCondensedMonitorId) return
+    const config = normalizeMegaData(readJson(FILES.megaData, {}))
+    const lastBlizzardUpdate = latestBlizzardUpdateTime(
+      readJson(FILES.realmUpdates, {}),
+      config.WOW_REGION
+    )
+    if (!isFeedPollingWindow(Date.now(), lastBlizzardUpdate)) return
+    requestCondensedAlertCycle({
+      reason: "scheduled-feed-window",
+      lastBlizzardUpdateAt: lastBlizzardUpdate
+        ? new Date(lastBlizzardUpdate).toISOString()
+        : "",
+    })
+  }
+
   ipcMain.handle("run-mega", () => {
     if (alertsProcess) return { alreadyRunning: true }
-    const config = normalizeMegaData(readJson(FILES.megaData, {}))
     const scenarios = normalizeAlertScenarios(
       readJson(FILES.alertScenarios, [])
     )
@@ -1405,10 +1425,13 @@ function setupIpc() {
       .toString(36)
       .slice(2)}`
     alertsProcess = "condensed"
-    condensedAlertTimer = setInterval(requestCondensedAlertCycle, 5 * 60 * 1000)
-    setTimeout(requestCondensedAlertCycle, 0)
+    condensedAlertTimer = setInterval(checkCondensedFeedWindow, 30 * 1000)
+    setTimeout(
+      () => requestCondensedAlertCycle({ reason: "initial", initial: true }),
+      0
+    )
     emitLogMessage(
-      "Started condensed alerts. Checking AH and TSM updates every five minutes; each cycle can emit at most one Market Scan alert and one Vendoring alert.\n"
+      "Started condensed alerts. AAA will check every 30 seconds from 59 to 61 minutes after Blizzard's latest update, refresh AH and TSM data when available, and emit at most one Market alert and one Vendoring alert per cycle.\n"
     )
     return { started: true, monitorId: activeCondensedMonitorId }
   })
@@ -1432,11 +1455,6 @@ function setupIpc() {
           win.webContents.send("mega-alert-embed", embed)
         )
       }
-      await megaAlerts.sendDiscordEmbed(config.MEGA_WEBHOOK_URL, embed, {
-        postToDiscord: config.DISCORD_ALERTS_ENABLED,
-        notifyApp: false,
-        notifyCallback: false,
-      })
       await megaAlerts.sendTelegramEmbed(
         config.TELEGRAM_BOT_TOKEN,
         config.TELEGRAM_CHAT_ID,

@@ -168,6 +168,107 @@ function itemKey(row) {
   return row.petSpeciesId ? `pet:${row.petSpeciesId}` : `item:${row.itemId}`
 }
 
+function appendPreparedIndex(index, key, row) {
+  if (!index.has(key)) index.set(key, [])
+  index.get(key).push(row)
+}
+
+function buildPreparedIndexes(rows) {
+  const byRealm = new Map()
+  const byClass = new Map()
+  const bySubclass = new Map()
+  const byItem = new Map()
+  for (const row of rows) {
+    appendPreparedIndex(byRealm, Number(row.connectedRealmId), row)
+    appendPreparedIndex(byClass, Number(row.classId), row)
+    appendPreparedIndex(
+      bySubclass,
+      `${Number(row.classId)}:${Number(row.subclassId)}`,
+      row
+    )
+    appendPreparedIndex(byItem, itemKey(row), row)
+  }
+  return {
+    byRealm,
+    byClass,
+    bySubclass,
+    byItem,
+    byBuyout: [...rows].sort(
+      (left, right) => Number(left.buyout || 0) - Number(right.buyout || 0)
+    ),
+  }
+}
+
+function lowerBuyoutBound(rows, value) {
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (Number(rows[middle].buyout || 0) < value) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+function upperBuyoutBound(rows, value) {
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (Number(rows[middle].buyout || 0) <= value) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+function preparedCandidates(
+  prepared,
+  values,
+  selectedRules = [],
+  listsSelected = false
+) {
+  const candidates = [prepared.rows]
+  const indexes = prepared.indexes
+  if (!indexes) return prepared.rows
+  if (values.connectedRealmId != null) {
+    candidates.push(indexes.byRealm.get(values.connectedRealmId) || [])
+  }
+  if (values.classId != null) {
+    candidates.push(indexes.byClass.get(values.classId) || [])
+  }
+  if (values.classId != null && values.subclassId != null) {
+    candidates.push(
+      indexes.bySubclass.get(`${values.classId}:${values.subclassId}`) || []
+    )
+  }
+  if (listsSelected) {
+    const listKeys = new Set(
+      selectedRules.map((rule) =>
+        rule.kind === "pet"
+          ? `pet:${Number(rule.petSpeciesId)}`
+          : `item:${Number(rule.itemId)}`
+      )
+    )
+    const listRows = []
+    for (const key of listKeys) {
+      listRows.push(...(indexes.byItem.get(key) || []))
+    }
+    candidates.push(listRows)
+  }
+  if (values.minBuyoutCopper || values.maxBuyoutCopper) {
+    const first = values.minBuyoutCopper
+      ? lowerBuyoutBound(indexes.byBuyout, values.minBuyoutCopper)
+      : 0
+    const last = values.maxBuyoutCopper
+      ? upperBuyoutBound(indexes.byBuyout, values.maxBuyoutCopper)
+      : indexes.byBuyout.length
+    candidates.push(indexes.byBuyout.slice(first, last))
+  }
+  return candidates.reduce((smallest, rows) =>
+    rows.length < smallest.length ? rows : smallest
+  )
+}
+
 function finalizeRows(rows, sort, limit, itemLevelData, resolveVisibleLevels) {
   const sortKey = String(sort?.key || "buyout")
   const direction = sort?.direction === "desc" ? -1 : 1
@@ -244,7 +345,12 @@ function queryPreparedIndex({
     : null
   const matchesList = selectedRuleMatcher(shoppingLists, selectedListIds)
   const rows = []
-  for (const base of prepared.rows) {
+  for (const base of preparedCandidates(
+    prepared,
+    values,
+    selectedRules,
+    selectedLists.size > 0
+  )) {
     if (
       values.connectedRealmId != null &&
       Number(base.connectedRealmId) !== values.connectedRealmId
@@ -646,6 +752,7 @@ function queryAuctionHouse({
     preparedAuctionIndexes.set(cacheKey, {
       signature,
       rows,
+      indexes: buildPreparedIndexes(rows),
       filters: catalogFilterValues,
       scannedAuctions,
       scannedSources,

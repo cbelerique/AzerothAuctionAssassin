@@ -252,6 +252,31 @@ button.ghost:hover:not(:disabled) {
   flex: 0 0 auto;
 }
 
+.settings-utility-bar,
+.realm-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-utility-bar {
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.settings-utility-bar strong {
+  margin-right: auto;
+}
+
+.settings-utility-bar .update-notification {
+  flex: 1 1 100%;
+  margin-top: 4px;
+}
+
 .realm-updates-embedded {
   margin-top: 22px;
   padding-top: 18px;
@@ -762,6 +787,11 @@ button.ghost:hover:not(:disabled) {
   color: var(--muted);
   font-size: 11px;
   margin-top: 3px;
+}
+
+.ah-table .market-cell-detail {
+  line-height: 1.45;
+  white-space: pre-line;
 }
 
 .market-item-link {
@@ -1706,7 +1736,7 @@ fieldset.alerts-view-toggle > legend {
 }
 
 .alerts-stream:empty::before {
-  content: "No alerts yet. Start alerts — messages appear here like in Discord.";
+  content: "No alerts yet. Start alerts to monitor your saved rules.";
   color: var(--muted);
   font-size: 14px;
   line-height: 1.5;
@@ -2667,8 +2697,21 @@ body:has(.view[data-view="market"].active) {
 }
 
 .ah-drawer[hidden],
-.ah-drawer-backdrop[hidden] {
+.ah-drawer-backdrop[hidden],
+.realm-management-drawer[hidden] {
   display: none !important;
+}
+
+body.realm-drawer-open {
+  overflow: hidden;
+}
+
+.realm-management-drawer .items-layout {
+  grid-template-columns: minmax(240px, 0.35fr) minmax(0, 1fr);
+}
+
+.realm-management-drawer .items-list-panel {
+  min-height: calc(100vh - 100px);
 }
 
 .ah-drawer-backdrop {
@@ -2774,6 +2817,28 @@ body:has(.view[data-view="market"].active) {
   max-height: 180px;
   margin: 8px 0;
   overflow: auto;
+}
+
+.ah-list-selector .ah-list-checkboxes {
+  max-height: calc(100vh - 205px);
+  margin: 12px 0;
+}
+
+.ah-list-selection-actions,
+.ah-list-selector-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ah-list-selector-footer {
+  position: sticky;
+  bottom: -18px;
+  justify-content: flex-end;
+  margin: 12px -18px -18px;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--border);
+  background: #101b26;
 }
 
 .ah-list-choice {
@@ -2917,7 +2982,8 @@ button.compact {
   }
 
   .ah-list-manager-grid,
-  .ah-rule-form {
+  .ah-rule-form,
+  .realm-management-drawer .items-layout {
     grid-template-columns: 1fr;
   }
 

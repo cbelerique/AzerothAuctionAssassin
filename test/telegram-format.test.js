@@ -58,4 +58,15 @@ assert.match(
   /<a href="https:\/\/www\.wowhead\.com\/item=1951">Wowhead<\/a>/
 )
 
+const vendorRealmSummary = formatEmbedForTelegram({
+  title: "NA VENDORING REQUIREMENTS MET",
+  description:
+    "Your vendoring requirements were met for 2 realms:\n• Daggerspine\n• Proudmoore",
+  fields: [],
+})
+
+assert.match(vendorRealmSummary, /Daggerspine/)
+assert.match(vendorRealmSummary, /Proudmoore/)
+assert.doesNotMatch(vendorRealmSummary, /Buy:|Vendor Buy:|Count at this price:/)
+
 console.log("telegram-format tests passed")
