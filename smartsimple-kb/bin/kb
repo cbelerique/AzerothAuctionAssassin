@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""kb — offline search over the SmartSimple knowledge base.
+
+Deterministic retrieval so an assistant can find the right passage without
+reading the corpus into context.
+
+    kb search "visibility condition read only"   ranked hits + snippets
+    kb show <path> [--grep TERM] [--section H]   print a doc, or just part
+    kb list [pattern] [--source reference]       titles only
+    kb toc                                       categories and counts
+    kb sync                                      re-harvest and rebuild
+    kb stats                                     corpus size
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+# SSKB_ROOT overrides the corpus location (used by the self-test, and handy
+# for pointing kb at a second KB checkout).
+ROOT = os.environ.get("SSKB_ROOT") or os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))
+DOC_ROOTS = ["reference", "playbooks", "notes", os.path.join("kb", "articles")]
+STOP = {
+    "the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "is", "are",
+    "how", "do", "i", "it", "that", "this", "with", "can", "be", "my", "we",
+    "what", "when", "where", "which", "you", "your", "from", "at", "by", "as",
+}
+# Curated pages are written for this workflow, so they outrank raw articles.
+SOURCE_WEIGHT = {"reference": 1.6, "playbook": 1.6, "notes": 1.4,
+                 "supporthub": 1.1, "smartwiki": 1.0}
+
+
+def iter_docs():
+    for rel_root in DOC_ROOTS:
+        base = os.path.join(ROOT, rel_root)
+        if not os.path.isdir(base):
+            continue
+        for dirpath, _, files in os.walk(base):
+            for name in sorted(files):
+                if name.endswith(".md"):
+                    full = os.path.join(dirpath, name)
+                    yield os.path.relpath(full, ROOT), full
+
+
+def read_doc(full: str) -> tuple[dict, str]:
+    with open(full, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    meta: dict = {}
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            for line in text[4:end].splitlines():
+                if ":" in line:
+                    key, _, value = line.partition(":")
+                    meta[key.strip()] = value.strip().strip('"')
+            text = text[end + 4:].lstrip("\n")
+    if "title" not in meta:
+        for line in text.splitlines():
+            if line.startswith("# "):
+                meta["title"] = line[2:].strip()
+                break
+    meta.setdefault("title", os.path.basename(full)[:-3])
+    return meta, text
+
+
+def infer_source(rel: str, meta: dict) -> str:
+    if meta.get("source"):
+        return meta["source"]
+    top = rel.split(os.sep)[0]
+    return {"reference": "reference", "playbooks": "playbook",
+            "notes": "notes"}.get(top, "unknown")
+
+
+def score_doc(terms: list[str], phrase: str, meta: dict, body: str,
+              source: str) -> tuple[float, str]:
+    title = meta.get("title", "").lower()
+    labels = (meta.get("labels", "") + " " + meta.get("category", "")).lower()
+    low = body.lower()
+    headings = " ".join(re.findall(r"^#{1,6}\s+(.*)$", body, re.MULTILINE)).lower()
+
+    score = 0.0
+    matched = 0
+    for term in terms:
+        in_title = term in title
+        in_head = term in headings
+        count = low.count(term)
+        if in_title or in_head or count or term in labels:
+            matched += 1
+        score += 12.0 * in_title
+        score += 4.0 * in_head
+        score += 3.0 * (term in labels)
+        score += min(count, 12) * 0.7
+
+    if not matched:
+        return 0.0, ""
+    # Require most terms present so multi-word queries stay precise.
+    if len(terms) > 1 and matched < max(2, (len(terms) + 1) // 2):
+        return 0.0, ""
+
+    if phrase and phrase in low:
+        score += 25.0
+    if phrase and phrase in title:
+        score += 40.0
+    score *= SOURCE_WEIGHT.get(source, 1.0)
+    # Very long pages match everything; normalise mildly.
+    score /= 1.0 + (len(body) / 90000.0)
+    return score, snippet(body, terms, phrase)
+
+
+def snippet(body: str, terms: list[str], phrase: str, width: int = 190) -> str:
+    """Pick the window with the densest cluster of query terms, not the top."""
+    low = body.lower()
+    candidates: list[int] = []
+    if phrase and phrase in low:
+        candidates.append(low.find(phrase))
+    for term in terms:
+        start = 0
+        found = 0
+        while found < 12:
+            pos = low.find(term, start)
+            if pos == -1:
+                break
+            candidates.append(pos)
+            start = pos + 1
+            found += 1
+    if not candidates:
+        candidates = [0]
+
+    best_pos, best_score = candidates[0], -1.0
+    for pos in candidates:
+        lo, hi = max(0, pos - width // 2), pos + width
+        window = low[lo:hi]
+        distinct = sum(1 for t in terms if t in window)
+        density = sum(window.count(t) for t in terms)
+        score = distinct * 10 + density
+        if phrase and phrase in window:
+            score += 25
+        # Prefer prose over the front matter / title block at the very top.
+        if lo < 120:
+            score -= 6
+        if score > best_score:
+            best_pos, best_score = pos, score
+
+    start = max(0, best_pos - width // 3)
+    # Snap to a word boundary so snippets do not start mid-token.
+    if start > 0:
+        space = body.find(" ", start)
+        if space != -1 and space - start < 20:
+            start = space + 1
+    text = re.sub(r"\s+", " ", body[start:start + width]).strip()
+    return ("…" if start else "") + text + "…"
+
+
+def cmd_search(args) -> int:
+    query = " ".join(args.terms).strip()
+    if not query:
+        print("search: need terms", file=sys.stderr)
+        return 2
+    phrase = query.lower()
+    terms = [t for t in re.findall(r"[\w@$]+", phrase) if t not in STOP and len(t) > 1]
+    if not terms:
+        terms = [phrase]
+
+    hits = []
+    for rel, full in iter_docs():
+        meta, body = read_doc(full)
+        source = infer_source(rel, meta)
+        if args.source and source != args.source:
+            continue
+        sc, snip = score_doc(terms, phrase, meta, body, source)
+        if sc > 0:
+            hits.append((sc, rel, meta, snip, source))
+
+    hits.sort(key=lambda h: (-h[0], h[1]))
+    if not hits:
+        print(f"No matches for: {query}")
+        print("Corpus may be empty — run `kb sync` to pull the official articles.")
+        return 1
+
+    for i, (sc, rel, meta, snip, source) in enumerate(hits[: args.n], 1):
+        print(f"{i}. [{source}] {meta.get('title')}")
+        print(f"   {rel}")
+        if snip:
+            print(f"   {snip}")
+        if args.urls and meta.get("url"):
+            print(f"   {meta['url']}")
+    extra = len(hits) - args.n
+    if extra > 0:
+        print(f"\n({extra} more — refine, or use -n)")
+    return 0
+
+
+def cmd_show(args) -> int:
+    target = args.path
+    full = os.path.join(ROOT, target)
+    if not os.path.exists(full):
+        matches = [(rel, f) for rel, f in iter_docs()
+                   if target.lower() in rel.lower()]
+        if len(matches) == 1:
+            target, full = matches[0]
+        elif not matches:
+            print(f"not found: {target}", file=sys.stderr)
+            return 1
+        else:
+            print("ambiguous; candidates:", file=sys.stderr)
+            for rel, _ in matches[:15]:
+                print(f"  {rel}", file=sys.stderr)
+            return 1
+
+    meta, body = read_doc(full)
+    if args.section:
+        want = args.section.lower()
+        out, keep, level = [], False, 0
+        for line in body.splitlines():
+            m = re.match(r"^(#{1,6})\s+(.*)$", line)
+            if m:
+                if keep and len(m.group(1)) <= level:
+                    break
+                if want in m.group(2).lower():
+                    keep, level = True, len(m.group(1))
+            if keep:
+                out.append(line)
+        body = "\n".join(out) or f"(no section matching '{args.section}')"
+    elif args.grep:
+        pat = re.compile(args.grep, re.IGNORECASE)
+        lines = body.splitlines()
+        keep_idx = set()
+        for i, line in enumerate(lines):
+            if pat.search(line):
+                keep_idx.update(range(max(0, i - args.context),
+                                      min(len(lines), i + args.context + 1)))
+        body = "\n".join(lines[i] for i in sorted(keep_idx)) or "(no matching lines)"
+
+    if meta.get("url"):
+        print(f"# {meta.get('title')}\nSource: {meta['url']}\n")
+    print(body)
+    return 0
+
+
+def cmd_list(args) -> int:
+    pat = args.pattern.lower() if args.pattern else ""
+    rows = []
+    for rel, full in iter_docs():
+        meta, _ = read_doc(full)
+        source = infer_source(rel, meta)
+        if args.source and source != args.source:
+            continue
+        title = meta.get("title", "")
+        if pat and pat not in title.lower() and pat not in rel.lower():
+            continue
+        rows.append((source, title, rel))
+    for source, title, rel in sorted(rows):
+        print(f"[{source}] {title}  —  {rel}")
+    print(f"\n{len(rows)} document(s)", file=sys.stderr)
+    return 0
+
+
+def cmd_toc(args) -> int:
+    counts: dict[tuple[str, str], int] = {}
+    for rel, full in iter_docs():
+        meta, _ = read_doc(full)
+        source = infer_source(rel, meta)
+        cat = meta.get("category") or os.path.dirname(rel) or source
+        counts[(source, cat)] = counts.get((source, cat), 0) + 1
+    for (source, cat), n in sorted(counts.items()):
+        print(f"{source:12} {cat:45} {n:5}")
+    return 0
+
+
+def cmd_stats(args) -> int:
+    total = words = 0
+    per: dict[str, int] = {}
+    for rel, full in iter_docs():
+        meta, body = read_doc(full)
+        total += 1
+        words += len(body.split())
+        src = infer_source(rel, meta)
+        per[src] = per.get(src, 0) + 1
+    for src, n in sorted(per.items()):
+        print(f"  {src:12} {n:6} docs")
+    print(f"  {'TOTAL':12} {total:6} docs, ~{words:,} words")
+    return 0
+
+
+def cmd_sync(args) -> int:
+    scripts = os.path.join(ROOT, "scripts")
+    steps = []
+    if args.source in (None, "supporthub"):
+        steps.append(["python3", os.path.join(scripts, "harvest_zendesk.py")])
+    if args.source in (None, "smartwiki"):
+        cmd = ["python3", os.path.join(scripts, "harvest_wiki.py")]
+        if args.all:
+            cmd.append("--all")
+        steps.append(cmd)
+    steps.append(["python3", os.path.join(scripts, "build_index.py")])
+
+    for step in steps:
+        print(f"$ {' '.join(os.path.basename(p) for p in step)}", file=sys.stderr)
+        rc = subprocess.call(step)
+        if rc != 0 and "build_index" in step[-1]:
+            return rc
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="kb", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("search", help="ranked full-text search")
+    s.add_argument("terms", nargs="+")
+    s.add_argument("-n", type=int, default=8)
+    s.add_argument("--source", choices=list(SOURCE_WEIGHT))
+    s.add_argument("--urls", action="store_true")
+    s.set_defaults(func=cmd_search)
+
+    s = sub.add_parser("show", help="print a document")
+    s.add_argument("path")
+    s.add_argument("--grep", help="only lines matching this regex")
+    s.add_argument("--section", help="only the heading block matching this text")
+    s.add_argument("--context", type=int, default=2)
+    s.set_defaults(func=cmd_show)
+
+    s = sub.add_parser("list", help="list titles")
+    s.add_argument("pattern", nargs="?")
+    s.add_argument("--source", choices=list(SOURCE_WEIGHT))
+    s.set_defaults(func=cmd_list)
+
+    s = sub.add_parser("toc", help="categories and counts")
+    s.set_defaults(func=cmd_toc)
+
+    s = sub.add_parser("stats", help="corpus size")
+    s.set_defaults(func=cmd_stats)
+
+    s = sub.add_parser("sync", help="harvest sources and rebuild the index")
+    s.add_argument("--source", choices=["supporthub", "smartwiki"])
+    s.add_argument("--all", action="store_true", help="SmartWiki: every page")
+    s.set_defaults(func=cmd_sync)
+
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

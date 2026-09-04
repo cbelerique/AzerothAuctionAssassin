@@ -1,0 +1,5 @@
+# Harvested JSON: large, regenerable, and the Markdown corpus is the useful
+# artifact. Delete this rule if you want byte-exact reproducibility.
+kb/_raw/
+__pycache__/
+*.pyc
