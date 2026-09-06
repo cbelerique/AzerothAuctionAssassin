@@ -4,8 +4,25 @@ const fs = require("fs")
 const path = require("path")
 const { setTimeout: delay } = require("timers/promises")
 const { fetch } = require("undici")
+const {
+  VendorPriceService,
+  calculateVendorProfit,
+  hasStaticVendorPricingBonus,
+  resolveAuctionQuality,
+} = require("./vendor-pricing")
+const {
+  calculateItemLevel,
+  calculateVendorPriceItemLevel,
+  hasItemLevelOperation,
+} = require("./item-level-resolver")
+const {
+  annotateAuctionFirstSeen,
+  updateRealmSaleHistory,
+} = require("./realm-sale-tracker")
+const { escapeHtml, formatEmbedForTelegram } = require("./telegram-format")
+const { shouldSendTelegramForRun } = require("./notification-policy")
 
-const AAA_NODE_UI_VERSION = "2.2.1"
+const { version: AAA_NODE_UI_VERSION } = require("../package.json")
 
 function saddlebagFetchHeaders(base = {}) {
   return {
@@ -62,6 +79,7 @@ let STOP_REQUESTED = false
 let logCallback = null
 let stopCallback = null
 let alertEmbedCallback = null
+let realmUpdateCallback = null
 
 /**
  * Set directory paths (used by Electron main process in packaged apps)
@@ -98,6 +116,10 @@ function setAlertEmbedCallback(callback) {
   alertEmbedCallback = callback
 }
 
+function setRealmUpdateCallback(callback) {
+  realmUpdateCallback = callback
+}
+
 /**
  * Request that the alert loop stop
  * Sets STOP_REQUESTED flag and calls stop callback if set
@@ -119,6 +141,7 @@ function reset() {
   logCallback = null
   stopCallback = null
   alertEmbedCallback = null
+  realmUpdateCallback = null
 }
 
 // Local logging functions that use callback if set (for Electron integration)
@@ -372,9 +395,10 @@ async function fetchDiscordWebhook(url, bodyJson) {
 async function sendDiscordEmbed(webhook, embed, opts = {}) {
   const postToDiscord = opts.postToDiscord === true
   const notifyApp = opts.notifyApp === true
+  const notifyCallback = opts.notifyCallback !== false
   if (!postToDiscord && !notifyApp) return
   try {
-    if ((notifyApp || postToDiscord) && alertEmbedCallback) {
+    if ((notifyApp || postToDiscord) && notifyCallback && alertEmbedCallback) {
       try {
         alertEmbedCallback(JSON.parse(JSON.stringify(embed)))
       } catch (cbErr) {
@@ -431,12 +455,152 @@ async function sendDiscordMessage(webhook, message, postToDiscord = true) {
   }
 }
 
+const TELEGRAM_MESSAGE_TIMEOUT_MS = 5000
+const TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+const TELEGRAM_RATE_LIMIT_WINDOW_MS = 30000
+
+/**
+ * Split text into <= max_length chunks on line boundaries so HTML tags
+ * (which never span multiple lines in our messages) don't get cut in half.
+ */
+function chunkTelegramMessage(text, maxLength = TELEGRAM_MAX_MESSAGE_LENGTH) {
+  if (text.length <= maxLength) return [text]
+  const chunks = []
+  let current = ""
+  for (const line of text.split("\n")) {
+    const candidate = current ? `${current}\n${line}` : line
+    if (candidate.length > maxLength) {
+      if (current) chunks.push(current)
+      current = line
+    } else {
+      current = candidate
+    }
+  }
+  if (current) chunks.push(current)
+  return chunks
+}
+
+/**
+ * POST to the Telegram Bot API with an AbortController timeout so stalled
+ * requests don't block the alert loop.
+ * @returns {Promise<Response|null>} null on timeout
+ */
+async function fetchTelegram(botToken, chatId, text) {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => {
+    controller.abort()
+  }, TELEGRAM_MESSAGE_TIMEOUT_MS)
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      }
+    )
+    clearTimeout(timeoutId)
+    return response
+  } catch (error) {
+    clearTimeout(timeoutId)
+    if (error.name === "AbortError") {
+      logError(
+        `Telegram message request timed out after ${TELEGRAM_MESSAGE_TIMEOUT_MS}ms`
+      )
+      return null
+    }
+    throw error
+  }
+}
+
+async function sendTelegramText(
+  botToken,
+  chatId,
+  text,
+  postToTelegram,
+  reserveMessage = null
+) {
+  if (!postToTelegram) return false
+  try {
+    const token = botToken && String(botToken).trim()
+    const chat = chatId && String(chatId).trim()
+    if (!token || !chat) {
+      logError(
+        "Telegram alerts are enabled but TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing or empty"
+      )
+      return false
+    }
+    for (const chunk of chunkTelegramMessage(text)) {
+      if (reserveMessage && !reserveMessage()) return false
+      const response = await fetchTelegram(token, chat, chunk)
+      if (!response) return false
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => "Unknown error")
+        logError(
+          `Telegram message failed: ${response.status} ${response.statusText}`,
+          errorText
+        )
+        return false
+      }
+    }
+    return true
+  } catch (error) {
+    logError("Failed to send Telegram message:", error)
+    return false
+  }
+}
+
+/**
+ * Send a Discord-style embed as a Telegram message
+ */
+async function sendTelegramEmbed(
+  botToken,
+  chatId,
+  embed,
+  postToTelegram,
+  reserveMessage = null
+) {
+  return sendTelegramText(
+    botToken,
+    chatId,
+    formatEmbedForTelegram(embed),
+    postToTelegram,
+    reserveMessage
+  )
+}
+
+/**
+ * Send a plain text Telegram message
+ */
+async function sendTelegramMessage(
+  botToken,
+  chatId,
+  message,
+  postToTelegram,
+  reserveMessage = null
+) {
+  return sendTelegramText(
+    botToken,
+    chatId,
+    escapeHtml(message),
+    postToTelegram,
+    reserveMessage
+  )
+}
+
 /**
  * Main data class for managing auction house sniper configuration and state
  * Handles loading configuration, desired items, ilvl rules, and pet rules
  */
 class MegaData {
-  constructor() {
+  constructor(options = {}) {
+    this.vendorOnly = options.vendorOnly === true
     // Load the raw configuration file (the raw file users can write their input into)
     this.cfg = readJson(path.join(DATA_DIR, "mega_data.json"), {})
     this.WEBHOOK_URL = this.cfg.MEGA_WEBHOOK_URL
@@ -445,8 +609,23 @@ class MegaData {
       this.cfg.DISCORD_ALERTS_ENABLED ?? true
     )
     this.IN_APP_ALERTS_ENABLED = Boolean(
-      this.cfg.IN_APP_ALERTS_ENABLED ?? false
+      this.vendorOnly || (this.cfg.IN_APP_ALERTS_ENABLED ?? false)
     )
+    this.TELEGRAM_BOT_TOKEN = this.cfg.TELEGRAM_BOT_TOKEN
+    this.TELEGRAM_CHAT_ID = this.cfg.TELEGRAM_CHAT_ID
+    this.TELEGRAM_ALERTS_ENABLED = shouldSendTelegramForRun(
+      this.cfg.TELEGRAM_ALERTS_ENABLED ?? false,
+      { vendorOnly: this.vendorOnly }
+    )
+    this.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS = Math.min(
+      1000,
+      Math.max(
+        1,
+        this.normalizeInt(this.cfg.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS, 20)
+      )
+    )
+    this.telegramMessageTimestamps = []
+    this.telegramLimitLogged = false
 
     // Set optional configuration variables with defaults
     this.THREADS = Math.max(1, this.normalizeInt(this.cfg.MEGA_THREADS, 48)) // Default to 48 threads, min 1
@@ -461,10 +640,55 @@ class MegaData {
     ) // Post-midnight ilvl (Raidbots era-based); false = legacy Saddlebag
     this.DEBUG = Boolean(this.cfg.DEBUG) // Trigger a scan on all realms once for testing
     this.NO_LINKS = Boolean(this.cfg.NO_LINKS) // Disable all Wowhead, undermine and saddlebag links
-    this.TOKEN_PRICE =
-      typeof this.cfg.TOKEN_PRICE === "number"
-        ? this.cfg.TOKEN_PRICE
-        : undefined
+    this.TOKEN_PRICE = this.vendorOnly
+      ? undefined
+      : typeof this.cfg.TOKEN_PRICE === "number"
+      ? this.cfg.TOKEN_PRICE
+      : undefined
+    this.VENDOR_SNIPES_ENABLED = Boolean(
+      this.vendorOnly || (this.cfg.VENDOR_SNIPES_ENABLED ?? false)
+    )
+    this.MIN_VENDOR_PROFIT_COPPER = Math.max(
+      0,
+      this.normalizeInt(this.cfg.MIN_VENDOR_PROFIT_COPPER, 0)
+    )
+    this.MIN_VENDOR_TOTAL_PROFIT_COPPER = Math.max(
+      0,
+      this.normalizeInt(this.cfg.MIN_VENDOR_TOTAL_PROFIT_COPPER, 0)
+    )
+    this.vendorPrices = this.loadVendorPrices()
+    this.vendorItemLevelData = this.VENDOR_SNIPES_ENABLED
+      ? readJson(
+          path.join(
+            STATIC_DIR || path.join(ROOT, "StaticData"),
+            "vendor_item_level_data.json"
+          ),
+          null
+        )
+      : null
+    const vendorFormulaPath = path.join(
+      STATIC_DIR || path.join(ROOT, "StaticData"),
+      "vendor_price_formula.json"
+    )
+    this.vendorPriceFormula = this.VENDOR_SNIPES_ENABLED
+      ? readJson(vendorFormulaPath, {})
+      : {}
+    let vendorFormulaVersion = "disabled"
+    if (this.VENDOR_SNIPES_ENABLED) {
+      try {
+        const stat = fs.statSync(vendorFormulaPath)
+        vendorFormulaVersion = `${stat.size}:${Math.trunc(stat.mtimeMs)}`
+      } catch (_error) {
+        vendorFormulaVersion = "missing"
+      }
+    }
+    this.vendorPricing = new VendorPriceService({
+      basePrices: this.vendorPrices,
+      formula: this.vendorPriceFormula,
+      cachePath: path.join(DATA_DIR, "vendor-price-cache.json"),
+      cacheDataVersion: vendorFormulaVersion,
+    })
+    this.vendorRealmPulledAt = {}
 
     // Classic regions don't have undermine exchange, so use wowhead links
     // Classic also needs faction selection (all, horde, alliance, booty bay)
@@ -479,6 +703,10 @@ class MegaData {
     // Setup items to snipe (synchronous parts)
     this.desiredItems = this.loadDesiredItems()
     this.desiredPetIlvlList = this.loadDesiredPetIlvlList()
+    if (this.vendorOnly) {
+      this.desiredItems = {}
+      this.desiredPetIlvlList = []
+    }
     // desiredIlvlList will be loaded in initialize() since it needs async getIlvlItems()
     this.desiredIlvlList = []
 
@@ -505,6 +733,33 @@ class MegaData {
    * Must be called after construction before using the instance
    */
   async initialize() {
+    if (this.vendorOnly) {
+      this.ITEM_NAMES = this.loadLocalVendorItemNames()
+      const localStaticDir = STATIC_DIR || path.join(ROOT, "StaticData")
+      const localBonuses = readJson(
+        path.join(localStaticDir, "bonuses.json"),
+        {}
+      )
+      this.bonuses_by_id = Object.fromEntries(
+        Object.entries(localBonuses).map(([id, value]) => [Number(id), value])
+      )
+      this.equippable_items = normalizeEquippableItems(
+        readJson(path.join(localStaticDir, "equippable-items.json"), {})
+      )
+      this.item_curves = readJson(
+        path.join(localStaticDir, "item-curves.json"),
+        {}
+      )
+      this.item_squish_era = readJson(
+        path.join(localStaticDir, "item-squish-era.json"),
+        {}
+      )
+      this.upload_timers = this.loadUploadTimers()
+      this.access_token = ""
+      this.access_token_creation_unix_time = 0
+      this._tokenRefreshPromise = null
+      return
+    }
     // Get static lists of ALL bonus id values from raidbots
     // This is the index for all ilvl gear (sockets, leech, avoidance, speed, ilvl additions)
     await this.setBonusIds()
@@ -520,7 +775,7 @@ class MegaData {
     // Get item names from desired ilvl entries
     this.buildIlvlNames()
 
-    // Get upload times - initially empty, will be populated dynamically from each scan
+    // Restore saved Last-Modified values so startup scans can reject old dumps.
     this.upload_timers = this.loadUploadTimers()
 
     // OAuth token management
@@ -537,6 +792,108 @@ class MegaData {
     if (typeof val === "number" && Number.isFinite(val)) return val
     const n = Number(val)
     return Number.isFinite(n) ? n : fallback
+  }
+
+  loadVendorPrices() {
+    if (!this.VENDOR_SNIPES_ENABLED) return {}
+    const vendorPath = path.join(
+      STATIC_DIR || path.join(ROOT, "StaticData"),
+      "vendor_prices.json"
+    )
+    const raw = readJson(vendorPath, {})
+    const prices = {}
+    for (const [itemID, value] of Object.entries(raw || {})) {
+      const id = Number(itemID)
+      const price = Number(value)
+      if (
+        Number.isSafeInteger(id) &&
+        id > 0 &&
+        Number.isSafeInteger(price) &&
+        price > 0
+      ) {
+        prices[id] = price
+      }
+    }
+    if (!Object.keys(prices).length) {
+      log(`[Vendor] No usable prices found at ${vendorPath}`)
+    } else {
+      log(`[Vendor] Loaded ${Object.keys(prices).length} vendor prices`)
+    }
+    return prices
+  }
+
+  loadLocalVendorItemNames() {
+    const itemNames = readJson(
+      path.join(STATIC_DIR || path.join(ROOT, "StaticData"), "item_names.json"),
+      {}
+    )
+    const filtered = {}
+    for (const itemID of Object.keys(this.vendorPrices)) {
+      if (itemNames[itemID]) filtered[itemID] = itemNames[itemID]
+    }
+    return filtered
+  }
+
+  realmAuctionCachePath(connectedRealmId) {
+    return path.join(
+      DATA_DIR,
+      "realm-auctions",
+      `${this.REGION}-${connectedRealmId}.json`
+    )
+  }
+
+  saveRealmAuctionCache(connectedRealmId, auctions) {
+    const cacheFile = this.realmAuctionCachePath(connectedRealmId)
+    const timer = this.upload_timers?.[connectedRealmId] || {}
+    try {
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true })
+      const previousCache = readJson(cacheFile, null)
+      const currentCache = {
+        region: this.REGION,
+        connectedRealmId: Number(connectedRealmId),
+        pulledAt: new Date().toISOString(),
+        lastModified: timer.lastUploadTimeRaw || null,
+        auctions,
+      }
+      annotateAuctionFirstSeen(previousCache, currentCache)
+      updateRealmSaleHistory({
+        historyPath: path.join(DATA_DIR, "realm-sale-history.json"),
+        region: this.REGION,
+        connectedRealmId,
+        realmNames: this.get_realm_names(connectedRealmId),
+        previousCache,
+        currentCache,
+      })
+      fs.writeFileSync(cacheFile, JSON.stringify(currentCache))
+    } catch (error) {
+      logError(`Failed to cache realm ${connectedRealmId} auctions`, error)
+    }
+  }
+
+  loadRecentRealmAuctionCache(connectedRealmId, maxAgeMs = 2 * 60 * 60 * 1000) {
+    const cached = readJson(this.realmAuctionCachePath(connectedRealmId), null)
+    if (!cached || !Array.isArray(cached.auctions)) return null
+    const timestamp = new Date(cached.pulledAt).getTime()
+    if (!Number.isFinite(timestamp) || Date.now() - timestamp > maxAgeMs) {
+      return null
+    }
+    return cached
+  }
+
+  getRecentCachedRealmIds(maxAgeMs = 2 * 60 * 60 * 1000) {
+    const cacheDir = path.join(DATA_DIR, "realm-auctions")
+    let filenames = []
+    try {
+      filenames = fs.readdirSync(cacheDir)
+    } catch {
+      return []
+    }
+    const prefix = `${this.REGION}-`
+    return filenames
+      .filter((name) => name.startsWith(prefix) && name.endsWith(".json"))
+      .map((name) => Number(name.slice(prefix.length, -5)))
+      .filter((id) => Number.isSafeInteger(id) && id > 0)
+      .filter((id) => this.loadRecentRealmAuctionCache(id, maxAgeMs))
   }
 
   /**
@@ -693,6 +1050,22 @@ class MegaData {
       `${String(this.REGION).toLowerCase()}-wow-connected-realm-ids.json`
     )
     let realmNames = readJson(file, {})
+    // Successful auction pulls know the actual connected-realm ID. Reconcile
+    // those records over stale realm lookup entries so result labels do not
+    // fall back to "(connected realm 1234)" after a realm connection changes.
+    const realmHistory = readJson(path.join(DATA_DIR, "realm_updates.json"), {})
+    for (const update of Object.values(realmHistory)) {
+      if (!update || String(update.region) !== String(this.REGION)) continue
+      const connectedID = Number(update.dataSetID)
+      if (!Number.isSafeInteger(connectedID) || connectedID <= 0) continue
+      const names = Array.isArray(update.dataSetName)
+        ? update.dataSetName
+        : [update.dataSetName]
+      for (const rawName of names) {
+        const name = String(rawName || "").trim()
+        if (name) realmNames[name] = connectedID
+      }
+    }
     if (this.NO_RUSSIAN_REALMS) {
       const russian = new Set(getRussianRealmIds())
       realmNames = Object.fromEntries(
@@ -806,11 +1179,26 @@ class MegaData {
   }
 
   /**
-   * Load upload timers (initially empty)
-   * Will be populated dynamically from each scan
+   * Load persisted upload timers for the active region.
+   * These values prevent a restart from treating an unchanged dump as new.
    */
   loadUploadTimers() {
-    return {}
+    const history = readJson(path.join(DATA_DIR, "realm_updates.json"), {})
+    const timers = {}
+    for (const update of Object.values(history)) {
+      if (!update || update.region !== this.REGION) continue
+      const dataSetID = Number(update.dataSetID)
+      if (!Number.isFinite(dataSetID) || !update.lastUploadTimeRaw) continue
+      const parsed = new Date(update.lastUploadTimeRaw)
+      if (Number.isNaN(parsed.getTime())) continue
+      timers[dataSetID] = {
+        ...update,
+        dataSetID,
+        lastUploadMinute: parsed.getUTCMinutes(),
+        lastUploadUnix: Math.floor(parsed.getTime() / 1000),
+      }
+    }
+    return timers
   }
 
   /**
@@ -832,6 +1220,63 @@ class MegaData {
       postToDiscord: this.DISCORD_ALERTS_ENABLED,
       notifyApp: this.IN_APP_ALERTS_ENABLED,
     })
+  }
+
+  /**
+   * Send a Telegram message using the configured bot
+   */
+  send_telegram_message(message) {
+    return sendTelegramMessage(
+      this.TELEGRAM_BOT_TOKEN,
+      this.TELEGRAM_CHAT_ID,
+      message,
+      this.TELEGRAM_ALERTS_ENABLED,
+      () => this.reserve_telegram_message()
+    )
+  }
+
+  /**
+   * Send a Discord-style embed as a Telegram message using the configured bot
+   */
+  send_telegram_embed(embed) {
+    return sendTelegramEmbed(
+      this.TELEGRAM_BOT_TOKEN,
+      this.TELEGRAM_CHAT_ID,
+      embed,
+      this.TELEGRAM_ALERTS_ENABLED,
+      () => this.reserve_telegram_message()
+    )
+  }
+
+  /**
+   * Reserve one Telegram API message in a rolling 30-second window. The
+   * in-app and Discord notification paths do not use this rate limiter.
+   */
+  reserve_telegram_message() {
+    const now = Date.now()
+    const cutoff = now - TELEGRAM_RATE_LIMIT_WINDOW_MS
+    while (
+      this.telegramMessageTimestamps.length &&
+      this.telegramMessageTimestamps[0] <= cutoff
+    ) {
+      this.telegramMessageTimestamps.shift()
+    }
+
+    if (
+      this.telegramMessageTimestamps.length >=
+      this.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS
+    ) {
+      if (!this.telegramLimitLogged) {
+        logError(
+          `Telegram rate limit reached (${this.MAX_TELEGRAM_MESSAGES_PER_30_SECONDS} messages per 30 seconds); Telegram messages are temporarily suppressed`
+        )
+        this.telegramLimitLogged = true
+      }
+      return false
+    }
+    this.telegramMessageTimestamps.push(now)
+    this.telegramLimitLogged = false
+    return true
   }
 
   /**
@@ -1077,6 +1522,7 @@ class MegaData {
       lastUploadUnix,
       region: this.REGION,
       tableName,
+      retrievedAt: new Date().toISOString(),
     }
     if (res && res.headers) {
       const hdrDump = httpHeadersToSortedRecord(res.headers)
@@ -1090,6 +1536,25 @@ class MegaData {
       )
     }
     this.upload_timers[dataSetID] = newRealmTime
+    const historyFile = path.join(DATA_DIR, "realm_updates.json")
+    const history = readJson(historyFile, {})
+    const historyKey = `${this.REGION}:${dataSetID}`
+    history[historyKey] = {
+      dataSetID,
+      dataSetName,
+      lastUploadTimeRaw,
+      lastUploadUnix,
+      retrievedAt: newRealmTime.retrievedAt,
+      region: this.REGION,
+      tableName,
+    }
+    try {
+      fs.mkdirSync(path.dirname(historyFile), { recursive: true })
+      fs.writeFileSync(historyFile, JSON.stringify(history, null, 2))
+    } catch (error) {
+      logError("Failed to persist realm update history", error)
+    }
+    if (realmUpdateCallback) realmUpdateCallback(history[historyKey])
   }
 
   /**
@@ -1116,6 +1581,15 @@ class MegaData {
    * For Classic realms, handles faction-specific endpoints
    */
   async get_listings_single(connectedRealmId) {
+    if (this.vendorOnly) {
+      const cached = this.loadRecentRealmAuctionCache(connectedRealmId)
+      if (!cached) return null
+      this.vendorRealmPulledAt[connectedRealmId] = cached.pulledAt || null
+      log(
+        `[Vendor] Processing cached realm ${connectedRealmId} (${cached.auctions.length.toLocaleString()} auctions; no API pull)`
+      )
+      return cached.auctions
+    }
     if (connectedRealmId === -1 || connectedRealmId === -2) {
       try {
         const commodity = await this.makeCommodityRequest()
@@ -1153,6 +1627,7 @@ class MegaData {
         logError("AH request failed", err)
       }
     }
+    this.saveRealmAuctionCache(connectedRealmId, all)
     return all
   }
 
@@ -1216,7 +1691,11 @@ class MegaData {
       const filtered = {}
       Object.entries(itemNames).forEach(([k, v]) => {
         const id = Number(k)
-        if (this.desiredItems[id] !== undefined) filtered[id] = v
+        if (
+          this.desiredItems[id] !== undefined ||
+          this.vendorPrices[id] !== undefined
+        )
+          filtered[id] = v
       })
       return filtered
     } catch (err) {
@@ -1230,7 +1709,11 @@ class MegaData {
         const filtered = {}
         Object.entries(itemNames).forEach(([k, v]) => {
           const id = Number(k)
-          if (this.desiredItems[id] !== undefined) filtered[id] = v
+          if (
+            this.desiredItems[id] !== undefined ||
+            this.vendorPrices[id] !== undefined
+          )
+            filtered[id] = v
         })
         return filtered
       } catch (backupErr) {
@@ -1606,7 +2089,33 @@ async function runAlerts(state, progress, runOnce = false) {
     if (price_type in auction) {
       parts.push(`${price_type}:${auction[price_type]}`)
     }
+    if (auction.vendorOpportunity) {
+      parts.push(
+        `vendor:${auction.vendorInstanceSignature || "base"}:level:${
+          auction.vendorItemLevel ?? "base"
+        }:${auction.totalProfit}:qty:${auction.quantity}:cost:${
+          auction.totalPurchase
+        }`
+      )
+    }
     return parts.join("|")
+  }
+
+  function formatCopper(copper) {
+    const total = Math.max(0, Math.trunc(Number(copper) || 0))
+    const gold = Math.floor(total / 10000)
+    const silver = Math.floor((total % 10000) / 100)
+    const remainder = total % 100
+    return `${gold}g ${silver}s ${remainder}c`
+  }
+
+  function getVendorItemName(auction) {
+    const itemID = Number(auction?.item?.id)
+    const baseName = state.ITEM_NAMES[itemID] || "Unknown Item"
+    const suffix = (auction?.item?.bonus_lists || [])
+      .map((id) => state.bonuses_by_id[Number(id)]?.name)
+      .find((name) => /^of\s+/i.test(String(name || "").trim()))
+    return suffix ? `${baseName} ${String(suffix).trim()}` : baseName
   }
 
   /**
@@ -1664,8 +2173,9 @@ async function runAlerts(state, progress, runOnce = false) {
             id_msg +=
               "`modifiers:` " + JSON.stringify(auction.modifiers || []) + "\n"
           }
-        } else if (state.ITEM_NAMES[auction.itemID]) {
-          embed_name = state.ITEM_NAMES[auction.itemID]
+        } else if (auction.vendorItemName || state.ITEM_NAMES[auction.itemID]) {
+          embed_name =
+            auction.vendorItemName || state.ITEM_NAMES[auction.itemID]
           id_msg += "`itemID:` " + auction.itemID + "\n"
         } else {
           embed_name = "Unknown Item"
@@ -1685,40 +2195,79 @@ async function runAlerts(state, progress, runOnce = false) {
         if ("breed" in auction) id_msg += "`breed:` " + auction.breed + "\n"
       }
 
-      let message = id_msg
-      const link_label =
-        state.WOWHEAD_LINK && "itemID" in auction
-          ? "Wowhead link"
-          : "Undermine link"
-      const link_url =
-        state.WOWHEAD_LINK && "itemID" in auction
-          ? `https://www.wowhead.com/item=${auction.itemID}`
-          : auction.itemlink
-      if (!state.NO_LINKS) {
-        // Uses ilvl searches for ilvl items, regular searches for others
-        // use saddlebag_link_id for non ilvl items, as that corrects for pet ids
-        const shoppingListLink =
-          "ilvl" in auction && auction.ilvl
-            ? `https://saddlebagexchange.com/wow/ilvl-shopping-list?itemId=${saddlebag_link_id}&desiredMinIlvl=${auction.ilvl}`
-            : `https://saddlebagexchange.com/wow/shopping-list?itemId=${saddlebag_link_id}`
-        message += `[Shopping List](${shoppingListLink})\n`
-        const whereToSellUrl =
-          "ilvl" in auction && auction.ilvl
-            ? `https://saddlebagexchange.com/wow/ilvl-export-search?itemId=${saddlebag_link_id}&ilvl=${auction.ilvl}`
-            : `https://saddlebagexchange.com/wow/export-search?itemId=${saddlebag_link_id}`
-        message += `[Where to Sell](${whereToSellUrl})\n`
-        // normal item links
-        message += `[${link_label}](${link_url})\n`
-        message += `[Saddlebag link](https://saddlebagexchange.com/wow/item-data/${saddlebag_link_id})\n`
+      let message = ""
+      if (auction.vendorOpportunity) {
+        const averageUnitBuy = Math.floor(
+          auction.totalPurchase / auction.quantity
+        )
+        const averageUnitProfit = Math.floor(
+          auction.totalProfit / auction.quantity
+        )
+        const vendorLinks = state.NO_LINKS
+          ? ""
+          : `[Wowhead](https://www.wowhead.com/item=${auction.itemID}) · [Market data](https://saddlebagexchange.com/wow/item-data/${auction.itemID})`
+        message = [
+          `\`find_type:\` Vendoring`,
+          `\`itemID:\` ${auction.itemID}`,
+          `\`realmID:\` ${connected_id}`,
+          `\`realmNames:\` ${
+            Array.isArray(auction.realmNames)
+              ? auction.realmNames.join(", ")
+              : String(auction.realmNames || `Realm ${connected_id}`)
+          }`,
+          `\`quantity:\` ${auction.quantity}`,
+          `\`lot_count:\` ${auction.lotCount}`,
+          auction.auctionPulledAt
+            ? `\`auction_pulled_at:\` ${auction.auctionPulledAt}`
+            : "",
+          auction.auctionFirstSeenAt
+            ? `\`auction_first_seen_at:\` ${auction.auctionFirstSeenAt}`
+            : "",
+          `\`vendor_unit_price:\` ${formatCopper(auction.vendorUnitPrice)}`,
+          auction.vendorItemLevel == null
+            ? ""
+            : `\`vendor_item_level:\` ${auction.vendorItemLevel}`,
+          `\`unit_buy_price:\` ${formatCopper(averageUnitBuy)}`,
+          `\`unit_profit:\` ${formatCopper(averageUnitProfit)}`,
+          `\`total_purchase:\` ${formatCopper(auction.totalPurchase)}`,
+          `\`total_vendor_value:\` ${formatCopper(auction.totalVendorValue)}`,
+          `\`total_profit:\` ${formatCopper(auction.totalProfit)}`,
+          `\`realm_vendor_profit:\` ${formatCopper(auction.realmVendorProfit)}`,
+          `\`total_profit_copper:\` ${auction.totalProfit}`,
+          vendorLinks,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      } else {
+        message = id_msg
+        const link_label =
+          state.WOWHEAD_LINK && "itemID" in auction
+            ? "Wowhead link"
+            : "Undermine link"
+        const link_url =
+          state.WOWHEAD_LINK && "itemID" in auction
+            ? `https://www.wowhead.com/item=${auction.itemID}`
+            : auction.itemlink
+        if (!state.NO_LINKS) {
+          const shoppingListLink =
+            "ilvl" in auction && auction.ilvl
+              ? `https://saddlebagexchange.com/wow/ilvl-shopping-list?itemId=${saddlebag_link_id}&desiredMinIlvl=${auction.ilvl}`
+              : `https://saddlebagexchange.com/wow/shopping-list?itemId=${saddlebag_link_id}`
+          message += `[Shopping List](${shoppingListLink})\n`
+          const whereToSellUrl =
+            "ilvl" in auction && auction.ilvl
+              ? `https://saddlebagexchange.com/wow/ilvl-export-search?itemId=${saddlebag_link_id}&ilvl=${auction.ilvl}`
+              : `https://saddlebagexchange.com/wow/export-search?itemId=${saddlebag_link_id}`
+          message += `[Where to Sell](${whereToSellUrl})\n`
+          message += `[${link_label}](${link_url})\n`
+          message += `[Saddlebag link](https://saddlebagexchange.com/wow/item-data/${saddlebag_link_id})\n`
+        }
+        const targetPriceText = formatTargetPrice(auction)
+        if (targetPriceText) message += targetPriceText
+        const price_type =
+          "bid_prices" in auction ? "bid_prices" : "buyout_prices"
+        message += "`" + price_type + "`: " + auction[price_type] + "\n"
       }
-      // Show target price if available (for regular items)
-      const targetPriceText = formatTargetPrice(auction)
-      if (targetPriceText) {
-        message += targetPriceText
-      }
-      const price_type =
-        "bid_prices" in auction ? "bid_prices" : "buyout_prices"
-      message += "`" + price_type + "`: " + auction[price_type] + "\n"
 
       const auctionKey = getAuctionKey(auction, connected_id)
       if (!alert_record.has(auctionKey)) {
@@ -1753,12 +2302,18 @@ async function runAlerts(state, progress, runOnce = false) {
       }\n`
       desc += `realmNames: ${realmNamesLine}${suffix}`
       for (const chunk of splitList(embed_fields, 10)) {
+        const vendorChunk = chunk.every((field) =>
+          String(field?.value || "").includes("`vendor_unit_price:")
+        )
         const item_embed = createEmbed(
-          `${state.REGION} SNIPE FOUND!`,
+          vendorChunk
+            ? `${state.REGION} VENDOR PROFIT FOUND!`
+            : `${state.REGION} SNIPE FOUND!`,
           desc,
           chunk
         )
         await state.send_discord_embed(item_embed)
+        await state.send_telegram_embed(item_embed)
       }
     }
   }
@@ -1782,6 +2337,7 @@ async function runAlerts(state, progress, runOnce = false) {
               []
             )
             await state.send_discord_embed(token_embed)
+            await state.send_telegram_embed(token_embed)
             last_token_price = token_price // Store the price after sending alert
           }
         } else {
@@ -1930,7 +2486,8 @@ async function runAlerts(state, progress, runOnce = false) {
         if (xs.length < 2 || ys.length < 2) return value
         const minX = Math.min(...xs)
         const maxX = Math.max(...xs)
-        if (value < minX || value > maxX) return value
+        if (value <= minX) return ys[xs.indexOf(minX)]
+        if (value >= maxX) return ys[xs.indexOf(maxX)]
         for (let i = 0; i < xs.length; i++) {
           if (value <= xs[i]) {
             if (i === 0) return ys[0]
@@ -1956,7 +2513,18 @@ async function runAlerts(state, progress, runOnce = false) {
     const levelOffsetSecondary = []
     const dropLevelOps = {}
 
-    for (const bid of bonusLists || []) {
+    const expandedBonusIds = []
+    const expandBonus = (bonusId, seen = new Set()) => {
+      const id = Number(bonusId)
+      if (!Number.isFinite(id) || seen.has(id)) return
+      seen.add(id)
+      expandedBonusIds.push(id)
+      const applied = bonusesById?.[id]?.applyBonusId
+      if (applied != null) expandBonus(applied, seen)
+    }
+    for (const bid of bonusLists || []) expandBonus(bid)
+
+    for (const bid of expandedBonusIds) {
       const b = bonusesById?.[Number(bid)]
       if (!b || typeof b !== "object") continue
 
@@ -2053,6 +2621,28 @@ async function runAlerts(state, progress, runOnce = false) {
     for (const amt of levelOffsetSecondary) itemLevel += Number(amt)
     return itemLevel
   }
+
+  state.vendorPricing.resolveItemLevel = (auction) =>
+    calculateItemLevel(state.vendorItemLevelData, auction)
+  state.vendorPricing.resolveVendorPriceItemLevel = (
+    auction,
+    displayItemLevel
+  ) =>
+    calculateVendorPriceItemLevel(
+      state.vendorItemLevelData,
+      auction,
+      displayItemLevel
+    )
+  state.vendorPricing.classifyVariant = (auction) => {
+    if (hasStaticVendorPricingBonus(auction, state.bonuses_by_id)) {
+      return "static"
+    }
+    return hasItemLevelOperation(state.vendorItemLevelData, auction)
+      ? "calculate"
+      : "static"
+  }
+  state.vendorPricing.resolveQuality = (auction) =>
+    resolveAuctionQuality(auction, state.bonuses_by_id)
 
   function normalizeSecondaryStatName(rawName) {
     const s = String(rawName || "")
@@ -2352,6 +2942,8 @@ async function runAlerts(state, progress, runOnce = false) {
     const all_ah_bids = {}
     const ilvl_ah_buyouts = []
     const pet_ilvl_ah_buyouts = []
+    const vendor_opportunities = {}
+    let skippedVariantVendorAuctions = 0
 
     if (!auctions || auctions.length === 0) {
       log(`no listings found on ${connected_id} of ${state.REGION}`)
@@ -2379,6 +2971,74 @@ async function runAlerts(state, progress, runOnce = false) {
     for (const item of auctions) {
       const item_id = item.item?.id
       if (!item_id) continue
+
+      const vendorQuote = state.vendorPricing.getQuote(item)
+      const vendorUnitPrice = vendorQuote.price
+      if (
+        state.vendorPrices[item_id] !== undefined &&
+        vendorUnitPrice == null
+      ) {
+        skippedVariantVendorAuctions += 1
+      }
+      if (vendorUnitPrice !== undefined && vendorUnitPrice !== null) {
+        const quantity = Math.max(1, Math.trunc(Number(item.quantity) || 1))
+        const totalPurchase = Number.isFinite(Number(item.unit_price))
+          ? Math.trunc(Number(item.unit_price)) * quantity
+          : Number.isFinite(Number(item.buyout)) && Number(item.buyout) > 0
+          ? Math.trunc(Number(item.buyout))
+          : null
+        if (totalPurchase !== null) {
+          const profit = calculateVendorProfit(
+            vendorUnitPrice,
+            quantity,
+            totalPurchase
+          )
+          const { totalDeposit, totalProfit, totalVendorValue, unitProfit } =
+            profit
+          if (totalProfit > 0 && unitProfit >= state.MIN_VENDOR_PROFIT_COPPER) {
+            const unitPurchasePrice = Math.floor(totalPurchase / quantity)
+            const opportunityKey = [
+              item_id,
+              vendorQuote.itemLevel ?? "base",
+              vendorUnitPrice,
+              vendorQuote.signature || "static",
+              unitPurchasePrice,
+            ].join(":")
+            const current = vendor_opportunities[opportunityKey] || {
+              itemID: item_id,
+              vendorItemName: getVendorItemName(item),
+              vendorUnitPrice,
+              vendorItemLevel: vendorQuote.itemLevel,
+              vendorPriceSource: vendorQuote.source,
+              vendorInstanceSignature: vendorQuote.signature || null,
+              quantity: 0,
+              lotCount: 0,
+              totalPurchase: 0,
+              totalDeposit: 0,
+              totalVendorValue: 0,
+              totalProfit: 0,
+              minUnitBuyPrice: unitPurchasePrice,
+              auctionFirstSeenAt: null,
+            }
+            const firstSeenAt = String(item.aaa_first_seen_at || "")
+            if (
+              firstSeenAt &&
+              (!current.auctionFirstSeenAt ||
+                new Date(firstSeenAt).getTime() <
+                  new Date(current.auctionFirstSeenAt).getTime())
+            ) {
+              current.auctionFirstSeenAt = firstSeenAt
+            }
+            current.quantity += quantity
+            current.lotCount += 1
+            current.totalPurchase += totalPurchase
+            current.totalDeposit += totalDeposit
+            current.totalVendorValue += totalVendorValue
+            current.totalProfit += totalProfit
+            vendor_opportunities[opportunityKey] = current
+          }
+        }
+      }
 
       if (item_id in state.desiredItems && item_id !== 82800) {
         const maxPrice = state.desiredItems[item_id]
@@ -2408,12 +3068,21 @@ async function runAlerts(state, progress, runOnce = false) {
       }
     }
 
+    state.vendorPricing.flush()
+
+    if (skippedVariantVendorAuctions > 0) {
+      log(
+        `[Vendor] Skipped ${skippedVariantVendorAuctions.toLocaleString()} scaled/suffix auctions on realm ${connected_id}; a static item-ID sell price cannot value those instances safely.`
+      )
+    }
+
     if (
       !(
         Object.keys(all_ah_buyouts).length ||
         Object.keys(all_ah_bids).length ||
         ilvl_ah_buyouts.length ||
-        pet_ilvl_ah_buyouts.length
+        pet_ilvl_ah_buyouts.length ||
+        Object.keys(vendor_opportunities).length
       )
     ) {
       log(
@@ -2427,7 +3096,8 @@ async function runAlerts(state, progress, runOnce = false) {
       all_ah_bids,
       connected_id,
       ilvl_ah_buyouts,
-      pet_ilvl_ah_buyouts
+      pet_ilvl_ah_buyouts,
+      vendor_opportunities
     )
   }
 
@@ -2436,12 +3106,40 @@ async function runAlerts(state, progress, runOnce = false) {
     all_ah_bids,
     connected_id,
     ilvl_ah_buyouts,
-    pet_ilvl_ah_buyouts
+    pet_ilvl_ah_buyouts,
+    vendor_opportunities
   ) {
     const results = []
     const realm_names = state.get_realm_names(connected_id)
     const defaultRealm =
       realm_names && realm_names.length > 0 ? realm_names[0] : null
+    const realmVendorProfit = Object.values(vendor_opportunities).reduce(
+      (sum, opportunity) => sum + Number(opportunity.totalProfit || 0),
+      0
+    )
+
+    if (realmVendorProfit >= state.MIN_VENDOR_TOTAL_PROFIT_COPPER) {
+      for (const opportunity of Object.values(vendor_opportunities)) {
+        const itemID = opportunity.itemID
+        results.push({
+          region: state.REGION,
+          realmID: connected_id,
+          realmNames: realm_names,
+          itemID,
+          itemlink: defaultRealm
+            ? create_oribos_exchange_item_link(
+                defaultRealm,
+                itemID,
+                state.REGION
+              )
+            : null,
+          vendorOpportunity: true,
+          auctionPulledAt: state.vendorRealmPulledAt[connected_id] || null,
+          realmVendorProfit,
+          ...opportunity,
+        })
+      }
+    }
 
     function matchesIlvlRuleForTargetPrice(auction, rule) {
       const itemID = Number(auction.item_id)
@@ -2701,7 +3399,14 @@ async function runAlerts(state, progress, runOnce = false) {
         )
       )
     }
-    return results
+    return results.sort((a, b) => {
+      if (a.vendorOpportunity && b.vendorOpportunity) {
+        return b.totalProfit - a.totalProfit
+      }
+      if (a.vendorOpportunity) return -1
+      if (b.vendorOpportunity) return 1
+      return 0
+    })
   }
 
   /**
@@ -2720,13 +3425,13 @@ async function runAlerts(state, progress, runOnce = false) {
   // Initial fast run across all realms
   // Run once to get the current data so no one asks about the waiting time
   // After the first run we will trigger once per hour when the new data updates
-  const initialRealms = Array.from(
-    new Set(Object.values(state.WOW_SERVER_NAMES))
-  )
+  const initialRealms = state.vendorOnly
+    ? state.getRecentCachedRealmIds()
+    : Array.from(new Set(Object.values(state.WOW_SERVER_NAMES)))
   // Include commodity endpoint for current region if TOKEN_PRICE is configured
   // -1 for NA, -2 for EU (only scan the one for current region)
   // Only add if not already in the list to avoid duplicate scans
-  if (state.TOKEN_PRICE) {
+  if (!state.vendorOnly && (state.TOKEN_PRICE || state.VENDOR_SNIPES_ENABLED)) {
     const commodityId = state.REGION === "EU" ? -2 : -1
     if (!initialRealms.includes(commodityId)) {
       initialRealms.push(commodityId)
@@ -2738,7 +3443,7 @@ async function runAlerts(state, progress, runOnce = false) {
         Object.keys(state.desiredItems).length
       }, ilvl rules=${state.desiredIlvlList.length}, pet ilvl rules=${
         state.desiredPetIlvlList.length
-      }`
+      }, vendor prices=${Object.keys(state.vendorPrices).length}`
     )
     log(`[Desired items]: ${JSON.stringify(state.desiredItems)}`)
     log(`[Desired ilvl rules]: ${JSON.stringify(state.desiredIlvlList)}`)
@@ -2747,6 +3452,12 @@ async function runAlerts(state, progress, runOnce = false) {
     await runPool(
       initialRealms.map((id) => () => pull_single_realm_data(id)),
       state.THREADS
+    )
+  }
+
+  if (state.vendorOnly && !initialRealms.length) {
+    log(
+      "[Vendor] No recent cached realm auction files were found. Pull realm data first; vendor scan will not call Blizzard."
     )
   }
 
@@ -2914,11 +3625,12 @@ async function runAlerts(state, progress, runOnce = false) {
  * Main entry point
  * Initializes MegaData and starts alert processing
  */
-async function main() {
+async function main(options = {}) {
   // Reset stop flag at the start of each run to handle module caching
   STOP_REQUESTED = false
 
-  const state = new MegaData()
+  const vendorOnly = options.vendorOnly === true
+  const state = new MegaData({ vendorOnly })
   // Initialize async data (bonus IDs, item names, pet names, ilvl items)
   await state.initialize()
   console.log(
@@ -2928,11 +3640,32 @@ async function main() {
       state.desiredPetIlvlList.length
     }`
   )
-  if (state.DEBUG) {
+  const debugRun = options.debug === true || state.DEBUG
+  const startupCheck = options.startupCheck === true
+  if (vendorOnly) {
+    log(
+      `Vendor-only scan: ignoring desired item, pet, item-level, token, and continuous scheduling rules`
+    )
+    await runAlerts(state, (msg) => log("[vendor progress]", msg), true)
+    log("Vendor-only scan complete")
+    return
+  }
+  if (startupCheck) {
+    log(
+      `Startup realm check: requesting the latest ${state.REGION} dumps and processing only dumps newer than saved Realm Updates history`
+    )
+    await runAlerts(state, (msg) => log("[startup progress]", msg), true)
+    log("Startup realm check complete")
+    return
+  }
+  if (debugRun) {
     await sendDiscordMessage(
       state.WEBHOOK_URL,
       "DEBUG MODE: starting mega alerts to run once and then exit operations",
       state.DISCORD_ALERTS_ENABLED
+    )
+    await state.send_telegram_message(
+      "DEBUG MODE: starting mega alerts to run once and then exit operations"
     )
     await runAlerts(state, () => {}, true)
   } else {
@@ -2942,6 +3675,11 @@ async function main() {
         "🟢These first few messages might be old.🟢\n" +
         "🟢All future messages will release seconds after the new data is available.🟢",
       state.DISCORD_ALERTS_ENABLED
+    )
+    await state.send_telegram_message(
+      "🟢Starting mega alerts and scan all AH data instantly.🟢\n" +
+        "🟢These first few messages might be old.🟢\n" +
+        "🟢All future messages will release seconds after the new data is available.🟢"
     )
     await delay(1000)
     await runAlerts(state, (msg) => log("[progress]", msg))
@@ -2954,8 +3692,12 @@ module.exports = {
   setLogCallback,
   setStopCallback,
   setAlertEmbedCallback,
+  setRealmUpdateCallback,
   setPaths,
   requestStop,
   reset,
   MegaData,
+  sendDiscordEmbed,
+  sendTelegramEmbed,
+  sendTelegramMessage,
 }

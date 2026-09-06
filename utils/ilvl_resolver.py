@@ -56,19 +56,21 @@ def _apply_curve(value, curve_id, item_curves):
                         ys.append(y)
             if len(xs) < 2 or len(ys) < 2:
                 return value
-            if min(xs) <= value <= max(xs):
-                # Nearest or interpolate; keep simple
-                for i, x in enumerate(xs):
-                    if value <= x:
-                        if i == 0:
-                            return ys[0]
-                        t = (
-                            (value - xs[i - 1]) / (x - xs[i - 1])
-                            if x != xs[i - 1]
-                            else 1
-                        )
-                        return int(ys[i - 1] + t * (ys[i] - ys[i - 1]))
-                return ys[-1]
+            if value <= min(xs):
+                return ys[xs.index(min(xs))]
+            if value >= max(xs):
+                return ys[xs.index(max(xs))]
+            for i, x in enumerate(xs):
+                if value <= x:
+                    if i == 0:
+                        return ys[0]
+                    t = (
+                        (value - xs[i - 1]) / (x - xs[i - 1])
+                        if x != xs[i - 1]
+                        else 1
+                    )
+                    return int(ys[i - 1] + t * (ys[i] - ys[i - 1]))
+            return ys[-1]
         except (TypeError, IndexError, ZeroDivisionError):
             pass
     return value
@@ -97,7 +99,26 @@ def resolve_post_midnight_ilvl(
     level_offset_secondary = []
     drop_level_ops = {}  # era -> [(priority, curve_id, offset), ...]
 
+    expanded_bonus_ids = []
+
+    def expand_bonus(bonus_id, seen=None):
+        seen = seen or set()
+        try:
+            bonus_id = int(bonus_id)
+        except (TypeError, ValueError):
+            return
+        if bonus_id in seen:
+            return
+        seen.add(bonus_id)
+        expanded_bonus_ids.append(bonus_id)
+        bonus = bonuses_by_id.get(bonus_id) if bonuses_by_id else None
+        if isinstance(bonus, dict) and bonus.get("applyBonusId") is not None:
+            expand_bonus(bonus["applyBonusId"], seen)
+
     for bid in bonus_lists or []:
+        expand_bonus(bid)
+
+    for bid in expanded_bonus_ids:
         b = bonuses_by_id.get(int(bid)) if bonuses_by_id else None
         if not b or not isinstance(b, dict):
             continue

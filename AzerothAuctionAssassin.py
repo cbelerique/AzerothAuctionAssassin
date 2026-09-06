@@ -166,10 +166,6 @@ class App(QMainWindow):
             icon = QIcon(icon_path)
             self.setWindowIcon(icon)
 
-            self.token_auth_url = (
-                "https://api.saddlebagexchange.com/api/wow/checkmegatoken"
-            )
-
             self.eu_connected_realms = os.path.join(
                 os.getcwd(),
                 "AzerothAuctionAssassinData",
@@ -453,7 +449,7 @@ class App(QMainWindow):
 
         self.save_data_button = QPushButton("Save Data")
         self.save_data_button.setFixedSize(150, 25)
-        self.save_data_button.clicked.connect(self.paid_save_data_to_json)
+        self.save_data_button.clicked.connect(self.save_data)
         self.save_data_button.setToolTip("Save data without starting a scan.")
         self.layout_area.addWidget(self.save_data_button, 8, 0)
 
@@ -569,28 +565,18 @@ class App(QMainWindow):
         )
         self.settings_page_layout.addWidget(self.wow_client_secret_input, 5, 0, 1, 2)
 
-        self.authentication_token = QLineEdit(settings_page)
-        self.authentication_token_label = QLabel(
-            "Auction Assassin Token", settings_page
-        )
-        self.authentication_token_label.setToolTip(
-            "Go to the Saddlebag Exchange Discord and generate a token with the bot command:\n/wow auctionassassintoken"
-        )
-        self.settings_page_layout.addWidget(self.authentication_token_label, 6, 0, 1, 2)
-        self.settings_page_layout.addWidget(self.authentication_token, 7, 0, 1, 2)
-
         self.wow_region = QComboBox(settings_page)
         self.wow_region.addItems(
             ["EU", "NA", "EUCLASSIC", "NACLASSIC", "NASODCLASSIC", "EUSODCLASSIC"]
         )
         # Add handler for region changes
         self.wow_region.currentTextChanged.connect(self.on_region_changed)
-        self.wow_region_label = QLabel("Auction Assassin Token", settings_page)
+        self.wow_region_label = QLabel("WoW Region", settings_page)
         self.wow_region_label.setToolTip(
             "Pick your region, currently supporting: EU, NA, EU-Classic, NA-Classic, EU-SoD-Classic and NA-SoD-Classic."
         )
-        self.settings_page_layout.addWidget(self.wow_region_label, 8, 0, 1, 1)
-        self.settings_page_layout.addWidget(self.wow_region, 9, 0, 1, 1)
+        self.settings_page_layout.addWidget(self.wow_region_label, 6, 0, 1, 1)
+        self.settings_page_layout.addWidget(self.wow_region, 7, 0, 1, 1)
 
         self.number_of_mega_threads = QLineEdit(settings_page)
         self.number_of_mega_threads.setText("10")
@@ -1426,9 +1412,6 @@ class App(QMainWindow):
 
             if "WOW_CLIENT_SECRET" in raw_mega_data:
                 self.wow_client_secret_input.setText(raw_mega_data["WOW_CLIENT_SECRET"])
-
-            if "AUTHENTICATION_TOKEN" in raw_mega_data:
-                self.authentication_token.setText(raw_mega_data["AUTHENTICATION_TOKEN"])
 
             if "WOW_REGION" in raw_mega_data:
                 index = self.wow_region.findText(raw_mega_data["WOW_REGION"])
@@ -2633,7 +2616,6 @@ class App(QMainWindow):
             self.discord_webhook_input.setText(""),
             self.wow_client_id_input.setText(""),
             self.wow_client_secret_input.setText(""),
-            self.authentication_token.setText(""),
             self.show_bid_prices.setChecked(False),
             self.number_of_mega_threads.setText("10"),
             self.wow_head_link.setChecked(False),
@@ -2758,7 +2740,6 @@ class App(QMainWindow):
             "MEGA_WEBHOOK_URL": self.discord_webhook_input.text().strip(),
             "WOW_CLIENT_ID": self.wow_client_id_input.text().strip(),
             "WOW_CLIENT_SECRET": self.wow_client_secret_input.text().strip(),
-            "AUTHENTICATION_TOKEN": self.authentication_token.text().strip(),
             "WOW_REGION": wow_region,
             "SHOW_BID_PRICES": show_bids,
             "MEGA_THREADS": int(mega_threads),
@@ -2859,48 +2840,7 @@ class App(QMainWindow):
 
         return True
 
-    def paid_save_data_to_json(self):
-        response = requests.post(
-            self.token_auth_url,
-            json={"token": f"{self.authentication_token.text()}"},
-            headers=saddlebag_request_headers(),
-        )
-
-        response_dict = response.json()
-
-        if response.status_code != 200:
-            QMessageBox.critical(
-                self,
-                "Request Error",
-                f"Could not reach server, status code : {response.status_code}",
-            )
-            return
-
-        if len(response_dict) == 0:
-            QMessageBox.critical(
-                self,
-                "Auction Assassin Token",
-                "AAA token expired or invalid. Please provide a valid Auction Assassin token to save data!",
-            )
-            return
-
-        if "succeeded" not in response_dict:
-            QMessageBox.critical(
-                self,
-                "Auction Assassin Token",
-                "AAA token expired or invalid. Please provide a valid Auction Assassin token to save data!",
-            )
-            return
-
-        if not response_dict["succeeded"]:
-            QMessageBox.critical(
-                self,
-                "Auction Assassin Token",
-                "Your Auction Assassin token is incorrect or expired!\n\n"
-                + "You must run the bot command once every 14 days to get a new token.",
-            )
-            return
-
+    def save_data(self):
         if not self.save_data_to_json():
             QMessageBox.critical(
                 self,

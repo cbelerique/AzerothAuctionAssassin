@@ -33,7 +33,9 @@
       <header class="topbar">
         <div>
           <div class="eyebrow">Azeroth Auction Assassin</div>
-          <div class="title">Version: 2.2.1</div>
+          <div class="title">
+            Version: <span id="app-version-value">loading…</span>
+          </div>
         </div>
         <div class="actions">
           <div class="nav-controls">
@@ -55,8 +57,6 @@
             </button>
           </div>
           <div class="status-pill" id="process-state">Not running</div>
-          <button class="ghost" id="reload-btn">Reload from disk</button>
-          <button class="primary" id="save-settings-btn">Save settings</button>
           <button class="success" id="start-btn">Start Alerts</button>
           <button class="danger" id="stop-btn" disabled>Stop</button>
         </div>
@@ -64,86 +64,41 @@
 
       <div class="nav">
         <div class="nav-row">
-          <button class="nav-btn active" data-view-target="home">Home</button>
+          <button class="nav-btn active" data-view-target="market">
+            Auction House
+          </button>
+          <button class="nav-btn" data-view-target="alerts">Alerts</button>
+          <button class="nav-btn" data-view-target="realms">Realm Data</button>
           <button class="nav-btn" data-view-target="settings">Settings</button>
-          <button class="nav-btn" data-view-target="realms">Realm Lists</button>
           <button class="nav-btn" data-view-target="logs">Logs</button>
         </div>
         <div class="nav-row">
-          <button class="nav-btn" data-view-target="alerts">Alerts</button>
-          <button class="nav-btn" data-view-target="items">Items</button>
-          <button class="nav-btn" data-view-target="ilvl">
-            BOE Ilvl Gear/Weapons
+          <button class="nav-btn" data-view-target="vendoring" hidden>
+            Vendoring
           </button>
-          <button class="nav-btn" data-view-target="pet-ilvl">Pets</button>
+          <button class="nav-btn" data-view-target="items" hidden>
+            Shopping List
+          </button>
+          <button class="nav-btn" data-view-target="pet-ilvl" hidden>
+            Pets
+          </button>
         </div>
       </div>
 
       <main class="grid">
-        <section class="card span-2 view" data-view="home">
-          <div class="home-hero">
-            <div>
-              <div class="eyebrow">Azeroth Auction Assassin</div>
-              <h1>Fast AH Discount Sniping!</h1>
-              <p class="muted">
-                Configure your snipes, launch alerts, and track logs from one
-                place.
-              </p>
-              <div class="home-links">
-                <a
-                  class="ghost-link"
-                  href="https://github.com/ff14-advanced-market-search/AzerothAuctionAssassin/wiki"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Guides</a
-                >
-                <a
-                  class="ghost-link"
-                  href="https://www.patreon.com/indopan"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Patreon</a
-                >
-                <a
-                  class="ghost-link"
-                  href="https://discord.gg/9dHx2rEq9F"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Discord</a
-                >
-                <a
-                  class="ghost-link"
-                  href="https://saddlebagexchange.com/wow"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Website</a
-                >
-              </div>
-            </div>
-            <div
-              id="update-notification"
-              class="update-notification"
-              style="display: none"
-            >
-              <div id="update-content"></div>
-            </div>
-            <img src="../icon.png" alt="AAA" class="home-icon" />
-          </div>
-          <div class="home-ilvl-warning">
-            <strong>Midnight ilvl squish:</strong> Item levels are now much
-            lower than they were pre–patch 12.0.0. Adjust your ilvl settings
-            accordingly.
-          </div>
-        </section>
-
         <section
           class="card span-2 view"
           data-view="settings"
           id="settings-card"
         >
           <div class="page-title">
-            <h2>Settings</h2>
-            <span class="muted">Configure mega_data.json settings</span>
+            <div>
+              <h2>Settings</h2>
+              <span class="muted">Configure how AAA scans and alerts</span>
+            </div>
+            <button type="button" class="primary" id="save-settings-btn">
+              Save Settings
+            </button>
             <button
               type="button"
               class="ghost"
@@ -159,6 +114,64 @@
               title="Clear all settings data"
             >
               Reset
+            </button>
+          </div>
+          <div class="settings-utility-bar">
+            <strong>App tools</strong>
+            <button type="button" class="ghost" id="open-onboarding-btn">
+              Run Setup
+            </button>
+            <button type="button" class="ghost" id="reload-btn">
+              Reload from disk
+            </button>
+            <button
+              type="button"
+              class="ghost"
+              id="debug-scan-btn"
+              title="Run one scan now using your saved settings, then stop automatically."
+            >
+              Run Debug Scan
+            </button>
+            <div
+              id="update-notification"
+              class="update-notification"
+              style="display: none"
+            >
+              <div id="update-content"></div>
+            </div>
+          </div>
+          <div
+            class="settings-tabs"
+            role="tablist"
+            aria-label="Settings sections"
+          >
+            <button
+              type="button"
+              class="settings-tab active"
+              data-settings-tab="account"
+            >
+              Account &amp; Data
+            </button>
+            <button
+              type="button"
+              class="settings-tab"
+              data-settings-tab="scans"
+            >
+              Scan Rules
+            </button>
+            <button
+              type="button"
+              class="settings-tab"
+              data-settings-tab="notifications"
+            >
+              Notifications
+            </button>
+            <button
+              type="button"
+              class="settings-tab"
+              data-settings-tab="advanced"
+            >
+              Advanced
             </button>
           </div>
           <div class="import-row" style="margin-bottom: 16px">
@@ -180,7 +193,7 @@
               Copy AAA to clipboard
             </button>
           </div>
-          <form id="mega-form" class="form-grid">
+          <form id="mega-form" class="settings-form">
             <label
               title="Select where to store your data files (JSON configs, backups, logs). Default is next to the application executable."
             >
@@ -249,12 +262,12 @@
               </div>
             </label>
             <label
-              title="Setup a discord channel with a webhook url for sending the alert messages."
+              title="Message @BotFather on Telegram, send /newbot, and paste the token it gives you here."
             >
-              Discord Webhook URL
+              Telegram Bot Token
               <div class="sensitive-input-wrapper">
                 <input
-                  name="MEGA_WEBHOOK_URL"
+                  name="TELEGRAM_BOT_TOKEN"
                   type="password"
                   autocomplete="off"
                   class="sensitive-input"
@@ -262,10 +275,39 @@
                 <button
                   type="button"
                   class="ghost show-sensitive-btn"
-                  data-field="MEGA_WEBHOOK_URL"
+                  data-field="TELEGRAM_BOT_TOKEN"
                   title="Show value"
                 >
                   Show
+                </button>
+              </div>
+            </label>
+            <label
+              title="Send your bot any message, then click Detect to look up your chat ID automatically."
+            >
+              Telegram Chat ID
+              <div class="sensitive-input-wrapper">
+                <input
+                  name="TELEGRAM_CHAT_ID"
+                  type="text"
+                  autocomplete="off"
+                  class="sensitive-input"
+                />
+                <button
+                  type="button"
+                  class="ghost"
+                  id="detect-telegram-chat-id-btn"
+                  title="Message your bot first, then click this to auto-detect the chat ID"
+                >
+                  Detect
+                </button>
+                <button
+                  type="button"
+                  class="ghost"
+                  id="test-telegram-btn"
+                  title="Send a test message to confirm your Telegram bot is working"
+                >
+                  Send Test
                 </button>
               </div>
             </label>
@@ -309,26 +351,13 @@
                 >
                   Show
                 </button>
-              </div>
-            </label>
-            <label
-              title="Go to the Saddlebag Exchange Discord and generate a token with the bot command: /wow auctionassassintoken"
-            >
-              Auction Assassin Token
-              <div class="sensitive-input-wrapper">
-                <input
-                  name="AUTHENTICATION_TOKEN"
-                  type="password"
-                  autocomplete="off"
-                  class="sensitive-input"
-                />
                 <button
                   type="button"
-                  class="ghost show-sensitive-btn"
-                  data-field="AUTHENTICATION_TOKEN"
-                  title="Show value"
+                  class="ghost"
+                  id="validate-blizzard-btn"
+                  title="Check that these credentials work with Blizzard's API"
                 >
-                  Show
+                  Validate
                 </button>
               </div>
             </label>
@@ -372,6 +401,73 @@
             <label title="Set a minimum price to alert on wow token prices">
               Token alert min price
               <input name="TOKEN_PRICE" type="number" />
+            </label>
+            <label
+              title="Minimum profit required on each item bought for vendoring. Enter gold, silver, and copper exactly as in WoW."
+            >
+              Minimum vendor profit per item
+              <div class="wow-money-input">
+                <input
+                  name="MIN_VENDOR_PROFIT_GOLD"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value="0"
+                  aria-label="Gold"
+                /><span>g</span>
+                <input
+                  name="MIN_VENDOR_PROFIT_SILVER"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Silver"
+                /><span>s</span>
+                <input
+                  name="MIN_VENDOR_PROFIT_COPPER_PART"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Copper"
+                /><span>c</span>
+              </div>
+            </label>
+            <label
+              title="Minimum combined vendor profit from all qualifying opportunities on one realm. If the realm reaches this amount, every qualifying item row on that realm is shown."
+            >
+              Minimum total vendor profit per realm
+              <div class="wow-money-input">
+                <input
+                  name="MIN_VENDOR_TOTAL_PROFIT_GOLD"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value="0"
+                  aria-label="Gold"
+                /><span>g</span>
+                <input
+                  name="MIN_VENDOR_TOTAL_PROFIT_SILVER"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Silver"
+                /><span>s</span>
+                <input
+                  name="MIN_VENDOR_TOTAL_PROFIT_COPPER_PART"
+                  type="number"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="0"
+                  aria-label="Copper"
+                /><span>c</span>
+              </div>
+              <small>Prices load from StaticData/vendor_prices.json.</small>
             </label>
             <label
               title="Pick your faction for classic or pick 'all' to see all auctionhouses, Retail uses 'all' by default for cross faction AH."
@@ -418,14 +514,59 @@
                 step="1"
               />
             </label>
+            <label
+              title="Maximum Telegram API messages allowed in any rolling 30-second period. Long alerts split into multiple Telegram messages count once per chunk. Telegram resumes automatically as the window clears. This does not limit in-app alerts. 1–1000."
+            >
+              Max Telegram messages per 30 seconds
+              <input
+                name="MAX_TELEGRAM_MESSAGES_PER_30_SECONDS"
+                type="number"
+                min="1"
+                max="1000"
+                step="1"
+              />
+            </label>
             <div class="toggles">
               <label
-                title="Post auction alerts to your Discord webhook when mega alerts are running."
-                ><input type="checkbox" name="DISCORD_ALERTS_ENABLED" checked />
-                Send alerts to Discord</label
+                title="Automatically run one realm-data scan when the app opens. Disable this to start the app without contacting Blizzard for auction data."
+                ><input type="checkbox" name="RUN_SCAN_ON_OPEN" checked /> Run
+                scan on open</label
               >
               <label
-                title="Show the same alert embeds in the Alerts tab (Table / Discord / Details). Does not affect the Logs tab."
+                title="Check every 30 seconds around the expected hourly Blizzard update window and download AH and TSM files only when newer data is available."
+                ><input
+                  type="checkbox"
+                  name="AUTO_REFRESH_MARKET_DATA"
+                  checked
+                />
+                Keep AH and TSM data current</label
+              >
+              <label
+                hidden
+                title="Continuously apply the Market Scan discount, profit, sale-rate, and maximum-buyout filters while Start Alerts is running."
+                ><input
+                  type="checkbox"
+                  name="MARKET_SCAN_ALERTS_ENABLED"
+                  checked
+                />
+                Enable Market Scan alerts</label
+              >
+              <label
+                hidden
+                title="Find auctions priced below their NPC vendor value. Results aggregate every qualifying lot and are ranked by total profit."
+                ><input type="checkbox" name="VENDOR_SNIPES_ENABLED" /> Enable
+                vendor-profit alerts</label
+              >
+              <label
+                title="Post auction alerts to your Telegram bot when mega alerts are running."
+                ><input
+                  type="checkbox"
+                  name="TELEGRAM_ALERTS_ENABLED"
+                  checked
+                />
+                Send alerts to Telegram</label
+              >
+              <label title="Show the same alerts in the Alerts tab."
                 ><input type="checkbox" name="IN_APP_ALERTS_ENABLED" /> Show
                 alerts in the app</label
               >
@@ -440,8 +581,7 @@
                 ><input type="checkbox" name="SHOW_BID_PRICES" /> Show bid
                 prices</label
               >
-              <label
-                title="Disable all Wowhead, undemine and saddlebag links from discord messages."
+              <label title="Disable Wowhead and market-data links in alerts."
                 ><input type="checkbox" name="NO_LINKS" /> Disable links</label
               >
               <label
@@ -523,10 +663,10 @@
 
         <section class="card span-2 view" data-view="items">
           <div class="page-title">
-            <h2>Desired Items</h2>
+            <h2>Shopping List</h2>
             <span class="muted"
-              >Manage basic items to snipe by price alone
-              (desired_items.json)</span
+              >Search for specific items you commonly buy, then save the exact
+              price you want AAA to watch for</span
             >
             <button
               type="button"
@@ -551,7 +691,7 @@
                 type="text"
                 id="item-search-input"
                 list="item-search-suggest"
-                placeholder="Search items by name (retrieves live list, cached after first search)"
+                placeholder="Search for a specific item to add to your watchlist"
               />
               <datalist id="item-search-suggest"></datalist>
               <button type="button" id="item-search-btn" class="ghost">
@@ -606,6 +746,14 @@
                 >
                   Import PBS
                 </button>
+                <button
+                  type="button"
+                  class="ghost"
+                  id="paste-tsm-items-btn"
+                  title="Import item IDs from a TradeSkillMaster group export with prices set to 0"
+                >
+                  Import TSM
+                </button>
                 <button type="button" class="ghost" id="copy-pbs-items-btn">
                   Copy PBS to clipboard
                 </button>
@@ -613,7 +761,7 @@
             </div>
             <div class="items-list-panel">
               <div class="items-list-header">
-                <h3>Your Items</h3>
+                <h3>Your Shopping List</h3>
                 <input
                   type="text"
                   id="item-filter-input"
@@ -949,71 +1097,130 @@
         </section>
 
         <section class="card span-2 view" data-view="realms">
-          <div class="page-title">
-            <h2>Realm Lists</h2>
-            <span class="muted"
-              >Manage connected realm lists for your region</span
-            >
+          <div class="page-title realm-updates-head">
+            <div>
+              <h2>Realm Data</h2>
+              <span class="muted"
+                >See when each Blizzard AH and TSM dataset was updated</span
+              >
+            </div>
+            <div class="realm-page-actions">
+              <button
+                type="button"
+                class="ghost"
+                id="open-realm-manager"
+                aria-controls="realm-management-drawer"
+                aria-expanded="false"
+              >
+                Manage realms
+              </button>
+              <button
+                type="button"
+                class="primary"
+                id="refresh-realm-updates-btn"
+              >
+                Check for Updates
+              </button>
+            </div>
           </div>
-          <div class="items-layout">
-            <div class="items-sidebar">
-              <form id="realm-form" class="item-form-vertical">
-                <label>
-                  WoW Region
-                  <select name="region" id="realm-region-select">
-                    <option value="EU">EU</option>
-                    <option value="NA">NA</option>
-                    <option value="EUCLASSIC">EUCLASSIC</option>
-                    <option value="NACLASSIC">NACLASSIC</option>
-                    <option value="NASODCLASSIC">NASODCLASSIC</option>
-                    <option value="EUSODCLASSIC">EUSODCLASSIC</option>
-                  </select>
-                </label>
-                <label>
-                  Realm Name
+          <div class="realm-updates-summary" id="realm-updates-summary"></div>
+          <div class="realm-updates-table-wrap">
+            <table class="realm-updates-table">
+              <thead>
+                <tr>
+                  <th>Source</th>
+                  <th>Region</th>
+                  <th>Realm / dataset</th>
+                  <th>Connected ID</th>
+                  <th>Source updated</th>
+                  <th>Retrieved by AAA</th>
+                  <th>Data age</th>
+                </tr>
+              </thead>
+              <tbody id="realm-updates-body"></tbody>
+            </table>
+            <div class="realm-updates-empty" id="realm-updates-empty">
+              No realm data has been retrieved yet.
+            </div>
+          </div>
+          <aside
+            class="realm-management-drawer ah-drawer ah-drawer-wide"
+            id="realm-management-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="realm-management-title"
+            hidden
+          >
+            <div class="ah-panel-heading">
+              <div>
+                <h3 id="realm-management-title">Manage realms</h3>
+                <small>Add or remove the realms AAA watches.</small>
+              </div>
+              <button
+                type="button"
+                class="ghost compact"
+                id="close-realm-manager"
+              >
+                Close
+              </button>
+            </div>
+            <div class="items-layout">
+              <div class="items-sidebar">
+                <form id="realm-form" class="item-form-vertical">
+                  <label>
+                    WoW Region
+                    <select name="region" id="realm-region-select">
+                      <option value="EU">EU</option>
+                      <option value="NA">NA</option>
+                      <option value="EUCLASSIC">EUCLASSIC</option>
+                      <option value="NACLASSIC">NACLASSIC</option>
+                      <option value="NASODCLASSIC">NASODCLASSIC</option>
+                      <option value="EUSODCLASSIC">EUSODCLASSIC</option>
+                    </select>
+                  </label>
+                  <label>
+                    Realm Name
+                    <input
+                      type="text"
+                      name="realmName"
+                      id="realm-name-input"
+                      placeholder="Realm Name"
+                    />
+                  </label>
+                  <label>
+                    Realm ID
+                    <input
+                      type="number"
+                      name="realmId"
+                      id="realm-id-input"
+                      placeholder="Realm ID"
+                    />
+                  </label>
+                  <button type="submit" class="primary">Add Realm</button>
+                  <div id="realm-lookup-status" class="muted tiny"></div>
+                </form>
+              </div>
+              <div class="items-list-panel">
+                <div class="items-list-header">
+                  <h3>Your Realms</h3>
                   <input
                     type="text"
-                    name="realmName"
-                    id="realm-name-input"
-                    placeholder="Realm Name"
+                    id="realm-filter-input"
+                    placeholder="Filter realms by name or ID..."
+                    class="filter-input"
                   />
-                </label>
-                <label>
-                  Realm ID
-                  <input
-                    type="number"
-                    name="realmId"
-                    id="realm-id-input"
-                    placeholder="Realm ID"
-                  />
-                </label>
-                <button type="submit" class="primary">Add Realm</button>
-              </form>
-              <div class="import-vertical">
-                <button type="button" class="ghost" id="reset-realm-btn">
-                  Reset Realm List
-                </button>
-                <button type="button" class="ghost" id="remove-realm-btn">
-                  Remove Realm
-                </button>
-                <button type="button" class="ghost" id="remove-all-realms-btn">
-                  Remove All Realms
-                </button>
+                </div>
+                <ul class="list" id="realm-list"></ul>
               </div>
             </div>
-            <div class="items-list-panel">
-              <div class="items-list-header">
-                <h3>Your Realms</h3>
-                <input
-                  type="text"
-                  id="realm-filter-input"
-                  placeholder="Filter realms by name or ID..."
-                  class="filter-input"
-                />
-              </div>
-              <ul class="list" id="realm-list"></ul>
-            </div>
-          </div>
+          </aside>
+          <button
+            type="button"
+            class="ah-drawer-backdrop"
+            id="realm-drawer-backdrop"
+            aria-label="Close realm manager"
+            hidden
+          ></button>
         </section>
 
         <section class="card span-2 view" data-view="alerts">
@@ -1022,8 +1229,8 @@
               <h2>Alerts</h2>
               <div class="muted alerts-page-desc">
                 <div>
-                  Discord embeds, a compact details layout, or one sortable
-                  spreadsheet for all alerts. Newest at the bottom.
+                  A compact details layout or one sortable spreadsheet for all
+                  alerts. Newest at the bottom.
                 </div>
                 <div>
                   In Table view: filter by ranges (Show range filter), show or
@@ -1063,14 +1270,6 @@
                 <button
                   type="button"
                   class="ghost alerts-view-btn"
-                  id="alerts-view-discord"
-                  aria-pressed="false"
-                >
-                  Discord
-                </button>
-                <button
-                  type="button"
-                  class="ghost alerts-view-btn"
                   id="alerts-view-details"
                   aria-pressed="false"
                 >
@@ -1078,16 +1277,27 @@
                 </button>
               </fieldset>
               <label for="alerts-stream-search-input" class="visually-hidden"
-                >Search alert titles, items, and details (Discord and Details
-                views)</label
+                >Search alert titles, items, and details</label
               >
               <input
                 type="search"
                 id="alerts-stream-search-input"
                 class="filter-input alerts-stream-search"
-                placeholder="Search Discord/Details..."
+                placeholder="Search alerts..."
                 autocomplete="off"
               />
+              <label class="alerts-type-filter-label">
+                Find type
+                <select id="alerts-find-type-filter">
+                  <option value="">All find types</option>
+                  <option value="Shopping List">Shopping List</option>
+                  <option value="Vendoring">Vendoring</option>
+                  <option value="Market Scan">Market Scan</option>
+                  <option value="Pets">Pets</option>
+                  <option value="BOE Gear">BOE Gear</option>
+                  <option value="Token">Token</option>
+                </select>
+              </label>
               <button type="button" class="ghost" id="clear-alerts-btn">
                 Clear
               </button>
@@ -1100,15 +1310,1112 @@
           ></div>
         </section>
 
+        <section class="card span-2 view" data-view="vendoring">
+          <div class="page-title realm-updates-head">
+            <div>
+              <h2>Vendoring Results</h2>
+              <span class="muted"
+                >Vendor-profit opportunities found in recent cached realm
+                auction files</span
+              >
+            </div>
+            <button
+              type="button"
+              class="primary"
+              id="copy-auctionator-list-btn"
+              disabled
+            >
+              Copy Auctionator Shopping List
+            </button>
+            <button
+              type="button"
+              class="primary"
+              id="vendor-scan-btn"
+              title="Run one vendor-profit-only scan in AAA using recent cached realm data. This does not send Telegram alerts."
+            >
+              Run Vendor Scan
+            </button>
+          </div>
+          <div class="realm-updates-summary" id="vendoring-summary">
+            Run Vendor Scan to process recent cached realm files without
+            downloading them again.
+          </div>
+          <div class="vendoring-filters">
+            <label>
+              Filter item names
+              <input
+                type="search"
+                id="vendoring-name-filter"
+                class="filter-input"
+                placeholder="Search item names..."
+              />
+            </label>
+            <label>
+              Filter by realm
+              <select id="vendoring-realm-filter">
+                <option value="">All realms</option>
+              </select>
+            </label>
+          </div>
+          <div class="realm-updates-table-wrap">
+            <table class="realm-updates-table vendoring-table">
+              <thead>
+                <tr>
+                  <th>
+                    <input
+                      type="checkbox"
+                      id="select-all-vendoring-results"
+                      aria-label="Select all vendoring results"
+                    />
+                  </th>
+                  <th data-vendoring-sort="itemName">Item</th>
+                  <th data-vendoring-sort="realm">Realm</th>
+                  <th data-vendoring-sort="itemLevel">Item level</th>
+                  <th data-vendoring-sort="buyoutPrice">Buyout / item</th>
+                  <th data-vendoring-sort="quantity">Count at price</th>
+                  <th data-vendoring-sort="vendorPrice">Vendor / item</th>
+                  <th data-vendoring-sort="profit">Profit / item</th>
+                  <th data-vendoring-sort="totalProfit">Total profit</th>
+                  <th data-vendoring-sort="realmProfit">Realm profit</th>
+                  <th
+                    data-vendoring-sort="firstSeenAt"
+                    title="How long ago AAA first observed the oldest auction included in this grouped row"
+                  >
+                    First seen by AAA
+                  </th>
+                  <th data-vendoring-sort="dataPulledAt">Data age</th>
+                </tr>
+              </thead>
+              <tbody id="vendoring-results-body"></tbody>
+            </table>
+            <div class="realm-updates-empty" id="vendoring-results-empty">
+              No vendoring opportunities have been found yet.
+            </div>
+          </div>
+        </section>
+
+        <section class="card span-2 view active" data-view="market">
+          <div class="page-title market-page-head">
+            <div>
+              <h2>Auction House</h2>
+              <span class="muted"
+                >One place to browse, filter, compare, shop, and find vendor
+                opportunities</span
+              >
+            </div>
+            <a
+              class="ghost-link"
+              href="https://tradeskillmaster.com/public-data"
+              target="_blank"
+              rel="noopener noreferrer"
+              >TSM public data</a
+            >
+          </div>
+          <section class="ah-workspace" id="ah-workspace">
+            <div class="ah-command-bar">
+              <div class="ah-mode-bar" role="group" aria-label="Auction logic">
+                <button type="button" class="ah-mode active" data-ah-mode="all">
+                  AH
+                </button>
+                <button type="button" class="ah-mode" data-ah-mode="market">
+                  Market
+                </button>
+                <button type="button" class="ah-mode" data-ah-mode="vendor">
+                  Vendor
+                </button>
+              </div>
+              <label class="ah-quick-search">
+                <span class="visually-hidden">Search auctions</span>
+                <input
+                  id="ah-query"
+                  form="ah-filter-form"
+                  type="search"
+                  placeholder="Search item name or ID"
+                />
+              </label>
+              <div class="ah-command-actions">
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-open-filters"
+                  aria-controls="ah-filter-drawer"
+                  aria-expanded="false"
+                >
+                  Filters
+                  <span id="ah-filter-count" class="ah-count" hidden></span>
+                </button>
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-open-lists"
+                  aria-controls="ah-list-selector"
+                  aria-expanded="false"
+                >
+                  Lists
+                  <span id="ah-list-count" class="ah-count" hidden></span>
+                </button>
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-manage-rules"
+                  aria-controls="ah-rules-drawer"
+                  aria-expanded="false"
+                >
+                  Saved rules
+                </button>
+                <button type="button" class="ghost compact" id="ah-refresh">
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div class="ah-main-layout">
+              <aside
+                class="ah-filter-panel ah-drawer"
+                id="ah-filter-drawer"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="ah-filter-title"
+                hidden
+              >
+                <div class="ah-panel-heading">
+                  <div>
+                    <h3 id="ah-filter-title">Filter auctions</h3>
+                    <small id="ah-filter-subtitle"
+                      >Every active filter is combined.</small
+                    >
+                  </div>
+                  <button
+                    type="button"
+                    class="ghost compact"
+                    id="ah-close-filters"
+                    aria-label="Close filters"
+                  >
+                    Close
+                  </button>
+                </div>
+                <form id="ah-filter-form">
+                  <div class="ah-field-grid">
+                    <label data-ah-filter-field="common"
+                      >Realm<select id="ah-realm">
+                        <option value="">All saved realms</option>
+                      </select></label
+                    >
+                    <label data-ah-filter-field="common"
+                      >Item type<select id="ah-class">
+                        <option value="">All item types</option>
+                      </select></label
+                    >
+                    <label data-ah-filter-field="common"
+                      >Subtype<select id="ah-subclass" disabled>
+                        <option value="">All subtypes</option>
+                      </select></label
+                    >
+                    <label data-ah-filter-field="common"
+                      >Minimum quantity<input
+                        id="ah-min-quantity"
+                        type="number"
+                        min="0"
+                        placeholder="Any"
+                    /></label>
+                    <label data-ah-filter-field="common"
+                      >Minimum buyout (gold)<input
+                        id="ah-min-buyout"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="No minimum"
+                    /></label>
+                    <label data-ah-filter-field="common"
+                      >Maximum buyout (gold)<input
+                        id="ah-max-buyout"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="No maximum"
+                    /></label>
+                  </div>
+                  <details class="ah-advanced">
+                    <summary id="ah-advanced-label">
+                      Market, profit, and item-level filters
+                    </summary>
+                    <div class="ah-field-grid">
+                      <label data-ah-filter-field="market"
+                        >Minimum discount %<input
+                          id="ah-min-discount"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.1"
+                          placeholder="Any"
+                      /></label>
+                      <label data-ah-filter-field="market"
+                        >Minimum market profit (gold)<input
+                          id="ah-min-profit"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Any"
+                      /></label>
+                      <label data-ah-filter-field="market"
+                        >Minimum TSM sale rate %<input
+                          id="ah-min-sale-rate"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.1"
+                          placeholder="Any"
+                      /></label>
+                      <label data-ah-filter-field="vendor"
+                        >Minimum vendor profit (gold)<input
+                          id="ah-min-vendor-profit"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Any"
+                      /></label>
+                      <label data-ah-filter-field="common"
+                        >Minimum item level<input
+                          id="ah-min-ilvl"
+                          type="number"
+                          min="0"
+                          placeholder="Any"
+                      /></label>
+                      <label data-ah-filter-field="common"
+                        >Maximum item level<input
+                          id="ah-max-ilvl"
+                          type="number"
+                          min="0"
+                          placeholder="Any"
+                      /></label>
+                    </div>
+                  </details>
+
+                  <div class="ah-filter-footer">
+                    <label data-ah-filter-field="common"
+                      >Results<select id="ah-limit">
+                        <option value="100">100</option>
+                        <option value="250">250</option>
+                        <option value="500" selected>500</option>
+                        <option value="1000">1,000</option>
+                        <option value="2500">2,500</option>
+                      </select></label
+                    >
+                    <button type="button" class="ghost" id="ah-reset">
+                      Reset
+                    </button>
+                    <button type="submit" class="primary" id="ah-apply">
+                      Show results
+                    </button>
+                  </div>
+                </form>
+              </aside>
+
+              <div class="ah-results-panel">
+                <div class="ah-results-toolbar">
+                  <div>
+                    <strong id="ah-result-title">Full Auction House</strong>
+                    <div id="ah-status" class="muted tiny">
+                      Loading your saved view…
+                    </div>
+                  </div>
+                </div>
+                <div id="ah-active-filters" class="ah-filter-chips"></div>
+                <div class="realm-updates-table-wrap ah-table-wrap">
+                  <table class="realm-updates-table market-table ah-table">
+                    <thead id="ah-results-head"></thead>
+                    <tbody id="ah-results-body"></tbody>
+                  </table>
+                  <div class="realm-updates-empty" id="ah-results-empty">
+                    No auctions match every active filter.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <aside
+              class="ah-list-selector ah-drawer"
+              id="ah-list-selector"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="ah-list-selector-title"
+              hidden
+            >
+              <div class="ah-panel-heading">
+                <div>
+                  <h3 id="ah-list-selector-title">Apply shopping lists</h3>
+                  <small
+                    >Select one or more lists to combine their items.</small
+                  >
+                </div>
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-close-list-selector"
+                >
+                  Close
+                </button>
+              </div>
+              <div class="ah-list-selection-actions">
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-select-all-lists"
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  class="ghost compact"
+                  id="ah-clear-all-lists"
+                >
+                  Deselect all
+                </button>
+              </div>
+              <div id="ah-list-checkboxes" class="ah-list-checkboxes">
+                <span class="muted tiny">Loading lists…</span>
+              </div>
+              <div class="ah-list-selector-footer">
+                <button
+                  type="button"
+                  class="ghost"
+                  id="ah-manage-lists"
+                  aria-controls="ah-list-manager"
+                  aria-expanded="false"
+                >
+                  Manage lists
+                </button>
+                <button type="button" class="primary" id="ah-apply-lists">
+                  Show selected lists
+                </button>
+              </div>
+            </aside>
+
+            <section
+              class="ah-list-manager ah-drawer ah-drawer-wide"
+              id="ah-list-manager"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="ah-list-title"
+              hidden
+            >
+              <div class="ah-panel-heading">
+                <div>
+                  <h3 id="ah-list-title">Shopping list manager</h3>
+                  <small
+                    >Keep different buying goals separate, then combine any
+                    lists in the Auction House filters.</small
+                  >
+                </div>
+                <button type="button" class="ghost compact" id="ah-close-lists">
+                  Close
+                </button>
+              </div>
+              <div class="ah-list-manager-grid">
+                <div class="ah-list-column">
+                  <form id="ah-create-list-form" class="ah-inline-form">
+                    <label
+                      >New list name<input
+                        id="ah-new-list-name"
+                        required
+                        placeholder="Example: Cheap pets"
+                    /></label>
+                    <button type="submit" class="primary">Create list</button>
+                  </form>
+                  <div
+                    id="ah-manager-list-buttons"
+                    class="ah-manager-lists"
+                  ></div>
+                </div>
+                <div class="ah-rule-column">
+                  <div id="ah-list-editor-empty" class="realm-updates-empty">
+                    Choose a list to edit.
+                  </div>
+                  <div id="ah-list-editor" hidden>
+                    <div class="ah-list-editor-head">
+                      <label
+                        >List name<input id="ah-edit-list-name" required
+                      /></label>
+                      <button type="button" id="ah-rename-list">
+                        Save name
+                      </button>
+                      <button type="button" class="danger" id="ah-delete-list">
+                        Delete list
+                      </button>
+                    </div>
+                    <form id="ah-add-rule-form" class="ah-rule-form">
+                      <label
+                        >Type<select id="ah-rule-kind">
+                          <option value="item">Item</option>
+                          <option value="pet">Battle pet</option>
+                        </select></label
+                      >
+                      <label class="ah-field-wide"
+                        >Name or ID<input
+                          id="ah-rule-target"
+                          list="ah-rule-suggestions"
+                          required
+                          autocomplete="off"
+                          placeholder="Search by name or paste an ID"
+                        /><datalist id="ah-rule-suggestions"></datalist>
+                      </label>
+                      <label
+                        >Maximum price (gold)<input
+                          id="ah-rule-price"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          required
+                      /></label>
+                      <button type="submit" class="primary">Add to list</button>
+                    </form>
+                    <label class="ah-rule-search"
+                      >Find within this list<input
+                        id="ah-rule-search"
+                        type="search"
+                        placeholder="Name or ID"
+                    /></label>
+                    <div id="ah-rule-summary" class="muted tiny"></div>
+                    <div id="ah-rules" class="ah-rules"></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <button
+              type="button"
+              class="ah-drawer-backdrop"
+              id="ah-drawer-backdrop"
+              aria-label="Close open panel"
+              hidden
+            ></button>
+          </section>
+          <div class="market-workspace-tabs" role="tablist">
+            <button
+              type="button"
+              class="market-workspace-tab active"
+              data-market-panel="browse"
+            >
+              Browse Current Auctions
+            </button>
+            <button
+              type="button"
+              class="market-workspace-tab"
+              data-market-panel="deals"
+            >
+              Deal Scanner
+            </button>
+            <button
+              type="button"
+              class="market-workspace-tab"
+              data-market-panel="dashboard"
+            >
+              Item Dashboard
+            </button>
+            <button
+              type="button"
+              class="market-workspace-tab"
+              data-market-panel="scenarios"
+            >
+              Alert Scenarios
+            </button>
+          </div>
+
+          <div
+            class="market-workspace-panel"
+            data-market-panel-content="browse"
+          >
+            <form id="market-browse-form" class="market-scan-form">
+              <label
+                >Search current auctions<input
+                  id="market-browse-query"
+                  type="search"
+                  placeholder="Item name or item ID"
+              /></label>
+              <label
+                >Item type<select id="market-item-class">
+                  <option value="">All item types</option>
+                </select></label
+              >
+              <label
+                >Subtype<select id="market-item-subclass" disabled>
+                  <option value="">All subtypes</option>
+                </select></label
+              >
+              <label
+                >Maximum results<input
+                  id="market-browse-limit"
+                  type="number"
+                  min="1"
+                  max="2000"
+                  value="500"
+              /></label>
+              <div class="market-scan-actions">
+                <button type="submit" class="primary">
+                  Search current results</button
+                ><button type="button" id="market-refresh-types">
+                  Update item types
+                </button>
+              </div>
+            </form>
+            <div id="market-browse-status" class="realm-updates-summary">
+              Search every retained current realm snapshot. Statistics use each
+              realm's lowest current unit price.
+            </div>
+            <div class="realm-updates-table-wrap">
+              <table class="realm-updates-table market-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="itemName"
+                      >
+                        Item
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="className"
+                      >
+                        Type
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="subclassName"
+                      >
+                        Subtype
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="realmCount"
+                      >
+                        Realms
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="low"
+                      >
+                        Low
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="mean"
+                      >
+                        Mean
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="median"
+                      >
+                        Median
+                      </button>
+                    </th>
+                    <th>
+                      <button
+                        type="button"
+                        class="market-sort-header"
+                        data-market-browse-sort="high"
+                      >
+                        High
+                      </button>
+                    </th>
+                    <th>Best realm</th>
+                  </tr>
+                </thead>
+                <tbody id="market-browse-results"></tbody>
+              </table>
+              <div class="realm-updates-empty" id="market-browse-empty">
+                Run a search to browse current auctions.
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="market-workspace-panel"
+            data-market-panel-content="deals"
+            hidden
+          >
+            <form
+              id="market-deal-form"
+              class="market-scan-form market-deal-form"
+            >
+              <label>
+                Minimum discount
+                <input
+                  type="number"
+                  id="market-min-discount"
+                  min="0"
+                  max="99"
+                  step="1"
+                  value="20"
+                />
+                <small>Percent below the best sell realm's TSM market</small>
+              </label>
+              <label>
+                Minimum estimated profit
+                <div class="wow-money-input">
+                  <input
+                    id="market-min-profit-gold"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value="100"
+                  /><span>g</span>
+                </div>
+                <small>After the 5% AH cut</small>
+              </label>
+              <label>
+                Minimum TSM regional sale rate
+                <input
+                  id="market-min-sale-rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value="1"
+                />
+                <small>Displayed as a percent</small>
+              </label>
+              <label>
+                Maximum results
+                <input
+                  id="market-result-limit"
+                  type="number"
+                  min="1"
+                  max="1000"
+                  step="1"
+                  value="200"
+                />
+              </label>
+              <label>
+                Maximum buyout
+                <div class="wow-money-input">
+                  <input
+                    id="market-max-buyout-gold"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value="0"
+                  /><span>g</span>
+                </div>
+                <small>0 means no maximum</small>
+              </label>
+              <div class="market-scan-actions">
+                <button type="submit" class="primary" id="market-deal-scan-btn">
+                  Discover Random Deals
+                </button>
+                <button type="button" id="market-item-list-scan-btn">
+                  Scan Shopping List
+                </button>
+                <button type="button" id="market-pet-list-scan-btn">
+                  Scan Pet Shopping List
+                </button>
+              </div>
+            </form>
+            <div id="market-scan-status" class="realm-updates-summary">
+              Find underpriced listings across every saved realm using the
+              latest cached AH and TSM data. Save continuous rules under Alert
+              Scenarios.
+            </div>
+            <div id="market-scan-summary" class="market-scan-summary"></div>
+            <div class="market-method-note" id="market-method-note">
+              Market Scan is for discovery: AAA checks every current cached
+              listing, finds the strongest saved realm to sell it on, and ranks
+              deals by estimated profit multiplied by sale rate. Verify the
+              exact item variant before buying; TSM values are base-item
+              aggregates.
+            </div>
+            <div class="realm-updates-table-wrap">
+              <table class="realm-updates-table market-table">
+                <thead id="market-results-head"></thead>
+                <tbody id="market-results-body"></tbody>
+              </table>
+              <div class="realm-updates-empty" id="market-results-empty">
+                No market scan has been run yet.
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="market-workspace-panel"
+            data-market-panel-content="dashboard"
+            hidden
+          >
+            <form id="market-dashboard-form" class="market-scan-form">
+              <label
+                >Item ID<input
+                  id="market-dashboard-item-id"
+                  type="number"
+                  min="1"
+                  placeholder="Enter an item ID"
+              /></label>
+              <div class="market-scan-actions">
+                <button type="submit" class="primary">
+                  Open item dashboard
+                </button>
+              </div>
+            </form>
+            <div id="market-dashboard-status" class="realm-updates-summary">
+              Dashboard history starts when AAA begins tracking an item. Price
+              windows use TSM realm market value when available and the current
+              AH low otherwise.
+            </div>
+            <div id="market-dashboard-content" hidden>
+              <div class="market-dashboard-heading">
+                <div>
+                  <h3 id="market-dashboard-title"></h3>
+                  <span id="market-dashboard-category" class="muted"></span>
+                </div>
+                <a
+                  id="market-dashboard-wowhead"
+                  class="ghost-link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Wowhead</a
+                >
+              </div>
+              <div class="realm-updates-table-wrap">
+                <table class="realm-updates-table market-table">
+                  <thead>
+                    <tr>
+                      <th>Window</th>
+                      <th>Average</th>
+                      <th>Low</th>
+                      <th>High</th>
+                      <th>Samples</th>
+                    </tr>
+                  </thead>
+                  <tbody id="market-dashboard-windows"></tbody>
+                </table>
+              </div>
+              <h3>Realm price history</h3>
+              <div class="realm-updates-table-wrap">
+                <table class="realm-updates-table market-table">
+                  <thead>
+                    <tr>
+                      <th>Realm</th>
+                      <th>24-hour average</th>
+                      <th>7-day average</th>
+                      <th>30-day average</th>
+                      <th>90-day average</th>
+                    </tr>
+                  </thead>
+                  <tbody id="market-dashboard-realms"></tbody>
+                </table>
+              </div>
+              <div class="market-insight-grid">
+                <section>
+                  <h3>Top sales weekdays</h3>
+                  <div
+                    id="market-dashboard-weekdays"
+                    class="market-insight-list"
+                  ></div>
+                </section>
+                <section>
+                  <h3>Best-selling item types by realm</h3>
+                  <div
+                    id="market-sales-insights"
+                    class="market-insight-list"
+                  ></div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="market-workspace-panel ah-drawer ah-rules-drawer ah-drawer-wide"
+            data-market-panel-content="scenarios"
+            id="ah-rules-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ah-rules-title"
+            hidden
+          >
+            <div class="page-title">
+              <div>
+                <h3 id="ah-rules-title">Saved alert rules</h3>
+                <span class="muted"
+                  >These run only while Start Alerts is active.</span
+                >
+              </div>
+              <button type="button" class="ghost compact" id="ah-close-rules">
+                Close
+              </button>
+            </div>
+            <div class="market-method-note">
+              Save independent rules for any-item Market scans, Shopping List
+              items, or Vendor opportunities. Item overrides use
+              <strong>itemID=discount</strong>, one per line; for example
+              <strong>19019=20</strong> allows that item at 20% under market
+              while the scenario's other items remain at 50%.
+            </div>
+            <form id="alert-scenario-form" class="scenario-form">
+              <input type="hidden" id="alert-scenario-id" />
+              <label
+                >Name<input
+                  id="alert-scenario-name"
+                  required
+                  placeholder="Any item — 50% under market"
+              /></label>
+              <label
+                >Trigger<select id="alert-scenario-type">
+                  <option value="market">Any Market item</option>
+                  <option value="shopping">Shopping List</option>
+                  <option value="vendor">Vendoring</option>
+                </select></label
+              >
+              <label
+                >Minimum discount %<input
+                  id="alert-scenario-discount"
+                  type="number"
+                  min="0"
+                  max="100"
+                  value="50"
+              /></label>
+              <label
+                >Minimum profit (gold)<input
+                  id="alert-scenario-profit"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label
+                >Minimum sale rate %<input
+                  id="alert-scenario-sale-rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value="0"
+              /></label>
+              <label
+                >Maximum buyout (gold)<input
+                  id="alert-scenario-max-buyout"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label
+                >Vendor profit/item (gold)<input
+                  id="alert-scenario-vendor-unit"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label
+                >Vendor profit/realm (gold)<input
+                  id="alert-scenario-vendor-realm"
+                  type="number"
+                  min="0"
+                  value="0"
+              /></label>
+              <label class="scenario-overrides"
+                >Item discount overrides<textarea
+                  id="alert-scenario-overrides"
+                  rows="5"
+                  placeholder="19019=20&#10;17204=30"
+                ></textarea>
+              </label>
+              <label class="settings-toggle"
+                ><input id="alert-scenario-enabled" type="checkbox" checked />
+                Enabled when Start Alerts is running</label
+              >
+              <div class="market-scan-actions">
+                <button type="submit" class="primary">Save scenario</button
+                ><button type="button" class="ghost" id="alert-scenario-cancel">
+                  Clear form
+                </button>
+              </div>
+            </form>
+            <div id="alert-scenario-status" class="realm-updates-summary"></div>
+            <div id="alert-scenario-list" class="scenario-list"></div>
+          </div>
+        </section>
+
         <section class="card span-2 view" data-view="logs">
-          <div class="page-title">
-            <h2>Logs</h2>
-            <span class="muted">Output from alerts and system messages</span>
+          <div class="page-title logs-page-head">
+            <div>
+              <h2>Logs</h2>
+              <span class="muted">Output from alerts and system messages</span>
+            </div>
+            <button
+              type="button"
+              class="ghost"
+              id="clear-log-screen-btn"
+              title="Clear only the visible log screen. The local log file is not changed."
+            >
+              Clear log screen
+            </button>
           </div>
           <pre id="log-panel"></pre>
         </section>
       </main>
     </div>
+
+    <div
+      id="onboarding-overlay"
+      class="onboarding-overlay"
+      style="display: none"
+    >
+      <div class="onboarding-modal">
+        <div class="onboarding-header">
+          <div class="onboarding-title">Setup Wizard</div>
+          <button
+            type="button"
+            class="ghost onboarding-close"
+            id="onboarding-close-btn"
+            title="Close"
+          >
+            ✕
+          </button>
+        </div>
+        <div
+          class="onboarding-steps-indicator"
+          id="onboarding-steps-indicator"
+        ></div>
+
+        <div class="onboarding-body">
+          <div class="onboarding-step" data-step="welcome">
+            <h2>Welcome to Azeroth Auction Assassin</h2>
+            <p class="muted">
+              This wizard connects your Blizzard API access and Telegram alerts,
+              picks a region, and adds your first item to snipe. It takes about
+              five minutes. You can re-run it anytime from Settings.
+            </p>
+          </div>
+
+          <div
+            class="onboarding-step"
+            data-step="blizzard"
+            style="display: none"
+          >
+            <h2>Connect to Blizzard</h2>
+            <p class="muted">
+              Go to
+              <a
+                href="https://develop.battle.net/access/clients"
+                target="_blank"
+                rel="noopener noreferrer"
+                >develop.battle.net/access/clients</a
+              >, sign in with a Blizzard account, and create a client. Copy the
+              Client ID and Client Secret below.
+            </p>
+            <label
+              >WoW Client ID
+              <input type="text" id="ob-client-id" autocomplete="off" />
+            </label>
+            <label
+              >WoW Client Secret
+              <input type="password" id="ob-client-secret" autocomplete="off" />
+            </label>
+            <button type="button" class="ghost" id="ob-validate-blizzard-btn">
+              Validate
+            </button>
+            <div class="onboarding-status" id="ob-blizzard-status"></div>
+          </div>
+
+          <div
+            class="onboarding-step"
+            data-step="telegram"
+            style="display: none"
+          >
+            <h2>Connect Telegram</h2>
+            <ol class="onboarding-instructions">
+              <li>Open Telegram and message <strong>@BotFather</strong></li>
+              <li>Send <code>/newbot</code> and follow the prompts</li>
+              <li>Copy the token it gives you and paste it below</li>
+            </ol>
+            <label
+              >Telegram Bot Token
+              <input
+                type="password"
+                id="ob-telegram-token"
+                autocomplete="off"
+              />
+            </label>
+            <p class="muted">
+              Now send any message to your new bot in Telegram (e.g. "hi"), then
+              click Detect Chat ID.
+            </p>
+            <button type="button" class="ghost" id="ob-detect-chat-id-btn">
+              Detect Chat ID
+            </button>
+            <label
+              >Telegram Chat ID
+              <input type="text" id="ob-telegram-chat-id" autocomplete="off" />
+            </label>
+            <button type="button" class="ghost" id="ob-test-telegram-btn">
+              Send Test Message
+            </button>
+            <div class="onboarding-status" id="ob-telegram-status"></div>
+          </div>
+
+          <div class="onboarding-step" data-step="region" style="display: none">
+            <h2>Pick your region</h2>
+            <label
+              >WoW Region
+              <select id="ob-region">
+                <option value="NA">NA</option>
+                <option value="EU">EU</option>
+                <option value="NACLASSIC">NA Classic</option>
+                <option value="EUCLASSIC">EU Classic</option>
+                <option value="NASODCLASSIC">NA Season of Discovery</option>
+                <option value="EUSODCLASSIC">EU Season of Discovery</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="onboarding-step" data-step="item" style="display: none">
+            <h2>Add your first item to snipe</h2>
+            <p class="muted">
+              Find item IDs in a wowhead.com item URL, e.g.
+              wowhead.com/item=194641 → 194641. You can add more anytime from
+              the Shopping List tab, including bulk import.
+            </p>
+            <label
+              >Item ID
+              <input type="text" id="ob-item-id" />
+            </label>
+            <label
+              >Alert if buyout price is below (gold)
+              <input type="number" id="ob-item-price" min="0" />
+            </label>
+          </div>
+
+          <div class="onboarding-step" data-step="finish" style="display: none">
+            <h2>You're all set!</h2>
+            <p class="muted">
+              Your settings have been saved. Click "Save &amp; Finish" to close
+              this wizard, or start scanning right away.
+            </p>
+          </div>
+        </div>
+
+        <div class="onboarding-footer">
+          <button type="button" class="ghost" id="ob-back-btn">Back</button>
+          <button type="button" class="primary" id="ob-next-btn">Next</button>
+        </div>
+      </div>
+    </div>
+
     <script src="./realm-data.js"></script>
     <script src="./renderer.js"></script>
   </body>

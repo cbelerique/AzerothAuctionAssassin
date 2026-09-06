@@ -4,10 +4,9 @@ import json, requests, os, time
 from datetime import datetime
 from tenacity import retry, stop_after_attempt, retry_if_exception_type
 from utils.api_requests import (
-    send_discord_message,
+    send_telegram_message,
     get_itemnames,
     get_ilvl_items,
-    send_embed_discord,
     get_pet_names_backup,
     get_petnames,
     get_update_timers_backup,
@@ -16,7 +15,7 @@ from utils.api_requests import (
     get_raidbots_item_squish_era,
 )
 from utils.bonus_ids import get_bonus_id_sets, get_bonus_ids
-from utils.helpers import get_wow_russian_realm_ids
+from utils.helpers import get_wow_russian_realm_ids, format_embed_for_telegram
 from collections import defaultdict
 
 
@@ -58,7 +57,12 @@ class MegaData:
         self.WOW_CLIENT_SECRET = self.__set_mega_vars(
             "WOW_CLIENT_SECRET", raw_mega_data, True
         )
-        self.WEBHOOK_URL = self.__set_mega_vars("MEGA_WEBHOOK_URL", raw_mega_data, True)
+        self.TELEGRAM_BOT_TOKEN = self.__set_mega_vars(
+            "TELEGRAM_BOT_TOKEN", raw_mega_data, True
+        )
+        self.TELEGRAM_CHAT_ID = self.__set_mega_vars(
+            "TELEGRAM_CHAT_ID", raw_mega_data, True
+        )
         self.REGION = self.__set_mega_vars("WOW_REGION", raw_mega_data, True)
 
         # classic regions dont have undermine exchange
@@ -913,8 +917,12 @@ class MegaData:
         return token_data["price"] / 10000
 
     #### GENERAL USE FUNCTIONS ####
-    def send_discord_message(self, message):
-        send_discord_message(message, self.WEBHOOK_URL)
+    def send_telegram_message(self, message):
+        send_telegram_message(message, self.TELEGRAM_BOT_TOKEN, self.TELEGRAM_CHAT_ID)
 
-    def send_discord_embed(self, embed):
-        send_embed_discord(embed, self.WEBHOOK_URL)
+    def send_telegram_embed(self, embed):
+        send_telegram_message(
+            format_embed_for_telegram(embed),
+            self.TELEGRAM_BOT_TOKEN,
+            self.TELEGRAM_CHAT_ID,
+        )

@@ -4,53 +4,61 @@ from utils.helpers import get_wow_russian_realm_ids
 from utils.version import AAA_VERSION
 
 
-## DISCORD API CALLS ##
-def send_embed_discord(embed, webhook_url):
-    # Send message
-    """Send an embed message to a specified Discord webhook URL.
-    Parameters:
-        - embed (dict): A dictionary representing the embed content to be sent.
-        - webhook_url (str): The Discord webhook URL to which the embed will be sent.
-    Returns:
-        - bool: True if the embed is sent successfully; False otherwise.
-    Processing Logic:
-        - Checks the HTTP response status to determine success.
-        - Raises an exception for non-2xx status codes.
-        - Catches exceptions related to request errors."""
-    try:
-        print(f"sending embed to discord...")
-        req = requests.post(webhook_url, json={"embeds": [embed]})
-        if req.status_code != 204 and req.status_code != 200:
-            print(f"Failed to send embed to discord: {req.status_code} - {req.text}")
-            req.raise_for_status()  # Raise an exception for non-2xx status codes
+## TELEGRAM API CALLS ##
+TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+
+
+def _chunk_telegram_message(text, max_length=TELEGRAM_MAX_MESSAGE_LENGTH):
+    """Split text into <= max_length chunks on line boundaries so HTML tags
+    (which never span multiple lines in our messages) don't get cut in half."""
+    if len(text) <= max_length:
+        return [text]
+
+    chunks = []
+    current = ""
+    for line in text.split("\n"):
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > max_length:
+            if current:
+                chunks.append(current)
+            current = line
         else:
-            print(f"Embed sent successfully")
-        return True  # Message sent successfully
-    except requests.exceptions.RequestException as ex:
-        print("Error sending Discord message: %s", ex)
-        return False  # Failed to send the message
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 @retry(stop=stop_after_attempt(3))
-def send_discord_message(message, webhook_url):
-    """Send a message to a Discord channel using a webhook.
+def send_telegram_message(message, bot_token, chat_id):
+    """Send a message to a Telegram chat via a bot.
     Parameters:
-        - message (str): The message content to send to Discord.
-        - webhook_url (str): The URL of the Discord webhook to use for sending the message.
+        - message (str): The message content to send (HTML formatting supported).
+        - bot_token (str): The Telegram bot token from @BotFather.
+        - chat_id (str): The chat/user/channel ID to send the message to.
     Returns:
-        - bool: True if the message was sent successfully, False otherwise.
-    Processing Logic:
-        - The function uses `requests.post` to send a message via a Discord webhook.
-        - It raises an exception for non-2xx HTTP status codes to ensure the request was successful.
-        - If an exception occurs during the request, it logs the error and returns False.
+        - bool: True if all chunks of the message were sent successfully, False otherwise.
     """
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     try:
-        json_data = {"content": message}
-        response = requests.post(webhook_url, json=json_data)
-        response.raise_for_status()  # Raise an exception for non-2xx status codes
+        for chunk in _chunk_telegram_message(message):
+            response = requests.post(
+                url,
+                json={
+                    "chat_id": chat_id,
+                    "text": chunk,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+            )
+            if response.status_code != 200:
+                print(
+                    f"Failed to send Telegram message: {response.status_code} - {response.text}"
+                )
+                response.raise_for_status()
         return True  # Message sent successfully
     except requests.exceptions.RequestException as ex:
-        print("Error sending Discord message: %s", ex)
+        print("Error sending Telegram message: %s", ex)
         return False  # Failed to send the message
 
 

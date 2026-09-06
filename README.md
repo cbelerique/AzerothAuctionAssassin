@@ -1,5 +1,11 @@
 # Azeroth Auction Assassin
 
+## Versioning
+
+`package.json` is the single source of truth for the application version. Each
+completed application update increments the patch version unless the change is
+explicitly designated as a minor or major release.
+
 A super fast Blizzard AH sniper created by Saddlebag Exchange. Version 2.0 of our [MEGA-ALERTS](https://github.com/ff14-advanced-market-search/mega-alerts)
 
 This tool enables you to quickly find the most amazing deals **across all realms within your region**, notifying you of the lowest prices for any item you're interested in purchasing just seconds after the Blizzard AH API data becomes available.
@@ -11,6 +17,28 @@ This tool enables you to quickly find the most amazing deals **across all realms
 [Older Versions available here](https://github.com/ff14-advanced-market-search/AzerothAuctionAssassin/releases)
 
 If the EXE doesnt install right try the [Installation with python](https://github.com/ff14-advanced-market-search/AzerothAuctionAssassin/wiki/Install-with-Python).
+
+# Quick Start (headless / CLI, this fork)
+
+This fork sends alerts over **Telegram** instead of Discord and skips the GUI entirely. Run the setup wizard and it'll walk you through everything:
+
+```bash
+python onboarding.py
+```
+
+It checks/installs dependencies, validates your Blizzard API credentials, creates a Telegram bot connection (and auto-detects your chat ID), writes `AzerothAuctionAssassinData/mega_data.json`, lets you add a first item to snipe, and can run a one-shot test scan. Once set up, start scanning with:
+
+```bash
+python mega_alerts.py
+```
+
+Manage item/pet price thresholds in bulk anytime with:
+
+```bash
+python manage_desired_items.py add 194641:500000 159840:40000
+python manage_desired_items.py list
+python manage_desired_items.py remove 194641
+```
 
 # Video Guides
 
