@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld("aaa", {
   saveAlertScenarios: (data) =>
     ipcRenderer.invoke("save-alert-scenarios", data),
   importTsmItems: (data) => ipcRenderer.invoke("import-tsm-items", data),
+  parseShoppingListImport: (payload) =>
+    ipcRenderer.invoke("parse-shopping-list-import", payload),
   saveIlvl: (data) => ipcRenderer.invoke("save-ilvl", data),
   savePetIlvl: (data) => ipcRenderer.invoke("save-pet-ilvl", data),
   importJson: (target) => ipcRenderer.invoke("import-json", { target }),

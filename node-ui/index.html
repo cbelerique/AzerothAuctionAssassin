@@ -1712,71 +1712,183 @@
                 </button>
               </div>
               <div class="ah-list-manager-grid">
-                <div class="ah-list-column">
-                  <form id="ah-create-list-form" class="ah-inline-form">
-                    <label
-                      >New list name<input
-                        id="ah-new-list-name"
-                        required
-                        placeholder="Example: Cheap pets"
-                    /></label>
-                    <button type="submit" class="primary">Create list</button>
+                <aside class="ah-list-column ah-list-sidebar">
+                  <div class="ah-list-section-heading">
+                    <div>
+                      <h4>Your lists</h4>
+                      <small>Select one to edit its items.</small>
+                    </div>
+                  </div>
+                  <form id="ah-create-list-form" class="ah-create-list-form">
+                    <label class="visually-hidden" for="ah-new-list-name"
+                      >New list name</label
+                    ><input
+                      id="ah-new-list-name"
+                      required
+                      placeholder="Name a new list"
+                    /><button type="submit" class="primary compact">
+                      Create
+                    </button>
                   </form>
                   <div
                     id="ah-manager-list-buttons"
                     class="ah-manager-lists"
                   ></div>
-                </div>
+                </aside>
                 <div class="ah-rule-column">
                   <div id="ah-list-editor-empty" class="realm-updates-empty">
                     Choose a list to edit.
                   </div>
                   <div id="ah-list-editor" hidden>
                     <div class="ah-list-editor-head">
-                      <label
-                        >List name<input id="ah-edit-list-name" required
+                      <label class="ah-list-name-field"
+                        ><span>List name</span
+                        ><input id="ah-edit-list-name" required
                       /></label>
-                      <button type="button" id="ah-rename-list">
-                        Save name
+                      <div class="ah-list-editor-actions">
+                        <button type="button" id="ah-rename-list">
+                          Save name
+                        </button>
+                        <button
+                          type="button"
+                          class="danger"
+                          id="ah-delete-list"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      class="ah-list-editor-tabs"
+                      role="tablist"
+                      aria-label="Shopping list tools"
+                    >
+                      <button
+                        type="button"
+                        class="ah-list-editor-tab active"
+                        data-ah-list-editor-tab="items"
+                      >
+                        Items
                       </button>
-                      <button type="button" class="danger" id="ah-delete-list">
-                        Delete list
+                      <button
+                        type="button"
+                        class="ah-list-editor-tab"
+                        data-ah-list-editor-tab="add"
+                      >
+                        Add one item
+                      </button>
+                      <button
+                        type="button"
+                        class="ah-list-editor-tab"
+                        data-ah-list-editor-tab="import"
+                      >
+                        Import group
                       </button>
                     </div>
-                    <form id="ah-add-rule-form" class="ah-rule-form">
-                      <label
-                        >Type<select id="ah-rule-kind">
-                          <option value="item">Item</option>
-                          <option value="pet">Battle pet</option>
-                        </select></label
-                      >
-                      <label class="ah-field-wide"
-                        >Name or ID<input
-                          id="ah-rule-target"
-                          list="ah-rule-suggestions"
+
+                    <section data-ah-list-editor-panel="items">
+                      <div class="ah-list-items-toolbar">
+                        <label class="ah-rule-search"
+                          >Find in this list<input
+                            id="ah-rule-search"
+                            type="search"
+                            placeholder="Name or ID"
+                        /></label>
+                        <div id="ah-rule-summary" class="muted tiny"></div>
+                      </div>
+                      <div id="ah-rules" class="ah-rules"></div>
+                    </section>
+
+                    <section data-ah-list-editor-panel="add" hidden>
+                      <div class="ah-list-tool-card">
+                        <div class="ah-list-tool-copy">
+                          <h4>Add one item</h4>
+                          <small>Search by its exact name or numeric ID.</small>
+                        </div>
+                        <form id="ah-add-rule-form" class="ah-rule-form">
+                          <label
+                            >Type<select id="ah-rule-kind">
+                              <option value="item">Item</option>
+                              <option value="pet">Battle pet</option>
+                            </select></label
+                          >
+                          <label class="ah-field-wide"
+                            >Name or ID<input
+                              id="ah-rule-target"
+                              list="ah-rule-suggestions"
+                              required
+                              autocomplete="off"
+                              placeholder="Search by name or paste an ID"
+                            /><datalist id="ah-rule-suggestions"></datalist>
+                          </label>
+                          <label
+                            >Maximum price (gold)<input
+                              id="ah-rule-price"
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              required
+                          /></label>
+                          <button type="submit" class="primary">
+                            Add item
+                          </button>
+                        </form>
+                      </div>
+                    </section>
+
+                    <section data-ah-list-editor-panel="import" hidden>
+                      <form id="ah-import-group-form" class="ah-list-tool-card">
+                        <div class="ah-list-tool-copy">
+                          <h4>Paste an addon group</h4>
+                          <small
+                            >Accepts TSM group exports, TSM item strings, and
+                            Auctionator lists. Duplicate items are
+                            merged.</small
+                          >
+                        </div>
+                        <div class="ah-import-options">
+                          <label
+                            >Format<select id="ah-import-source">
+                              <option value="auto">Detect automatically</option>
+                              <option value="tsm">TradeSkillMaster</option>
+                              <option value="auctionator">Auctionator</option>
+                            </select></label
+                          >
+                          <label
+                            >Destination<select id="ah-import-destination">
+                              <option value="current">Add to this list</option>
+                              <option value="new">
+                                Create list(s) from group names
+                              </option>
+                            </select></label
+                          >
+                          <label
+                            >Maximum price (gold)<input
+                              id="ah-import-price"
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              placeholder="No maximum"
+                          /></label>
+                        </div>
+                        <label class="ah-import-text-label" for="ah-import-text"
+                          >Pasted group</label
+                        ><textarea
+                          id="ah-import-text"
                           required
-                          autocomplete="off"
-                          placeholder="Search by name or paste an ID"
-                        /><datalist id="ah-rule-suggestions"></datalist>
-                      </label>
-                      <label
-                        >Maximum price (gold)<input
-                          id="ah-rule-price"
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          required
-                      /></label>
-                      <button type="submit" class="primary">Add to list</button>
-                    </form>
-                    <label class="ah-rule-search"
-                      >Find within this list<input
-                        id="ah-rule-search"
-                        type="search"
-                        placeholder="Name or ID"
-                    /></label>
-                    <div id="ah-rule-summary" class="muted tiny"></div>
-                    <div id="ah-rules" class="ah-rules"></div>
+                          spellcheck="false"
+                          placeholder="Paste the exported group here"
+                        ></textarea>
+                        <div class="ah-import-footer">
+                          <div id="ah-import-status" class="muted tiny">
+                            Nothing imported yet.
+                          </div>
+                          <button type="submit" class="primary">
+                            Import group
+                          </button>
+                        </div>
+                      </form>
+                    </section>
                   </div>
                 </div>
               </div>

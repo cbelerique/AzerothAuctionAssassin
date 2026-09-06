@@ -33,6 +33,16 @@ const filterDrawer = html.slice(
 )
 assert.doesNotMatch(filterDrawer, /id="ah-list-checkboxes"/)
 assert.match(html, /id="ah-manage-rules"/)
+assert.match(html, /data-ah-list-editor-tab="items"/)
+assert.match(html, /data-ah-list-editor-tab="add"/)
+assert.match(html, /data-ah-list-editor-tab="import"/)
+assert.match(html, /id="ah-import-group-form"/)
+assert.match(
+  html,
+  /id="ah-import-source"[\s\S]*?TradeSkillMaster[\s\S]*?Auctionator/
+)
+assert.match(html, /id="ah-import-destination"/)
+assert.match(renderer, /parseShoppingListImport/)
 assert.match(html, /id="ah-filter-drawer"[\s\S]*?hidden/)
 assert.match(html, /id="ah-list-manager"[\s\S]*?hidden/)
 assert.match(html, /id="ah-rules-drawer"[\s\S]*?hidden/)

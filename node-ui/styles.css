@@ -2882,11 +2882,27 @@ body.realm-drawer-open {
 
 .ah-list-manager-grid {
   display: grid;
-  grid-template-columns: minmax(210px, 0.3fr) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(230px, 0.3fr) minmax(0, 1fr);
+  min-height: calc(100vh - 92px);
+  margin: 0 -18px -18px;
 }
 
-.ah-inline-form,
+.ah-list-sidebar {
+  padding: 2px 14px 18px 18px;
+  border-right: 1px solid var(--border);
+}
+
+.ah-rule-column {
+  min-width: 0;
+  padding: 2px 18px 18px;
+}
+
+.ah-list-section-heading h4,
+.ah-list-tool-copy h4 {
+  margin: 0 0 3px;
+}
+
+.ah-create-list-form,
 .ah-rule-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -2894,12 +2910,79 @@ body.realm-drawer-open {
   gap: 8px;
 }
 
-.ah-rule-form {
-  grid-template-columns: 110px minmax(190px, 1fr) 150px auto;
-  padding: 11px;
+.ah-list-editor-head {
+  align-items: end;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ah-list-name-field {
+  flex: 1;
+  max-width: 430px;
+}
+
+.ah-list-editor-actions,
+.ah-import-footer,
+.ah-list-items-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ah-list-editor-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.ah-list-editor-tab {
+  min-height: 32px;
+  padding: 6px 12px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.ah-list-editor-tab.active {
+  border-color: rgba(128, 255, 234, 0.28);
+  background: rgba(37, 132, 205, 0.18);
+  color: #fff;
+}
+
+.ah-list-tool-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: rgba(0, 0, 0, 0.12);
+}
+
+.ah-rule-form {
+  grid-template-columns: 110px minmax(190px, 1fr) 150px auto;
+}
+
+.ah-import-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ah-import-text-label {
+  margin-bottom: -8px;
+}
+
+#ah-import-text {
+  min-height: 230px;
+  resize: vertical;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+}
+
+.ah-import-footer {
+  justify-content: space-between;
 }
 
 .ah-manager-lists,
@@ -2908,6 +2991,15 @@ body.realm-drawer-open {
   gap: 7px;
   max-height: calc(100vh - 210px);
   overflow: auto;
+}
+
+.ah-manager-lists {
+  max-height: calc(100vh - 190px);
+}
+
+.ah-list-items-toolbar {
+  justify-content: space-between;
+  margin-bottom: 10px;
 }
 
 .ah-manager-list,
@@ -2987,8 +3079,19 @@ button.compact {
 
   .ah-list-manager-grid,
   .ah-rule-form,
+  .ah-import-options,
   .realm-management-drawer .items-layout {
     grid-template-columns: 1fr;
+  }
+
+  .ah-list-sidebar {
+    padding-right: 18px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .ah-list-editor-tabs {
+    overflow-x: auto;
   }
 
   .ah-field-grid {

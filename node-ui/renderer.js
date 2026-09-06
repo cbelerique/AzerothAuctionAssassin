@@ -2045,6 +2045,18 @@ const ahRulePrice = getElement("ah-rule-price")
 const ahRuleSearch = getElement("ah-rule-search")
 const ahRuleSummary = getElement("ah-rule-summary")
 const ahRules = getElement("ah-rules")
+const ahListEditorTabs = Array.from(
+  document.querySelectorAll("[data-ah-list-editor-tab]")
+)
+const ahListEditorPanels = Array.from(
+  document.querySelectorAll("[data-ah-list-editor-panel]")
+)
+const ahImportGroupForm = getElement("ah-import-group-form")
+const ahImportSource = getElement("ah-import-source")
+const ahImportDestination = getElement("ah-import-destination")
+const ahImportPrice = getElement("ah-import-price")
+const ahImportText = getElement("ah-import-text")
+const ahImportStatus = getElement("ah-import-status")
 const marketDashboardForm = getElement("market-dashboard-form")
 const marketDashboardItemId = getElement("market-dashboard-item-id")
 const marketDashboardStatus = getElement("market-dashboard-status")
@@ -2149,6 +2161,7 @@ let ahSort = { key: "buyout", direction: "asc" }
 let ahRunning = false
 let ahInitialized = false
 let activeShoppingListId = ""
+let activeShoppingListPanel = "items"
 let continuousAlertCycleRunning = false
 const continuousMarketFindingsSeen = new Set()
 const continuousVendorFindingsSeen = new Set()
@@ -6112,6 +6125,211 @@ function shoppingRuleName(rule) {
     : itemNameMap[String(rule.itemId)] || `Item ${rule.itemId}`
 }
 
+function showShoppingListPanel(panel = "items") {
+  activeShoppingListPanel = ["items", "add", "import"].includes(panel)
+    ? panel
+    : "items"
+  for (const button of ahListEditorTabs) {
+    button.classList.toggle(
+      "active",
+      button.dataset.ahListEditorTab === activeShoppingListPanel
+    )
+  }
+  for (const content of ahListEditorPanels) {
+    content.hidden =
+      content.dataset.ahListEditorPanel !== activeShoppingListPanel
+  }
+}
+
+function uniqueShoppingListName(name) {
+  const base = String(name || "Imported Shopping List").trim()
+  const existing = new Set(
+    (state.shoppingLists?.lists || []).map((list) => list.name.toLowerCase())
+  )
+  if (!existing.has(base.toLowerCase())) return base
+  let suffix = 2
+  while (existing.has(`${base} ${suffix}`.toLowerCase())) suffix += 1
+  return `${base} ${suffix}`
+}
+
+function importedRuleKey(rule) {
+  return rule.kind === "pet"
+    ? `pet:${Number(rule.petSpeciesId)}`
+    : `item:${Number(rule.itemId)}`
+}
+
+function resolveImportedShoppingEntries(groups, itemNames, petNames) {
+  const itemByName = new Map()
+  const petByName = new Map()
+  const itemById = new Map()
+  const petById = new Map()
+  for (const row of itemNames || []) {
+    if (row?.itemID && row?.itemName) {
+      itemByName.set(String(row.itemName).trim().toLowerCase(), row)
+      itemById.set(Number(row.itemID), row)
+    }
+  }
+  for (const row of petNames || []) {
+    if (row?.itemID && row?.itemName) {
+      petByName.set(String(row.itemName).trim().toLowerCase(), row)
+      petById.set(Number(row.itemID), row)
+    }
+  }
+
+  let skipped = 0
+  const resolvedGroups = (groups || []).map((group) => {
+    const entries = []
+    for (const raw of group.entries || []) {
+      const lookupByName = raw.kind === "pet" ? petByName : itemByName
+      const lookupById = raw.kind === "pet" ? petById : itemById
+      const suppliedId = Number(
+        raw.kind === "pet" ? raw.petSpeciesId : raw.itemId
+      )
+      const match = suppliedId
+        ? lookupById.get(suppliedId)
+        : lookupByName.get(
+            String(raw.name || "")
+              .trim()
+              .toLowerCase()
+          )
+      const id = suppliedId || Number(match?.itemID || 0)
+      if (!id) {
+        skipped += 1
+        continue
+      }
+      entries.push({
+        kind: raw.kind === "pet" ? "pet" : "item",
+        itemId: raw.kind === "pet" ? 0 : id,
+        petSpeciesId: raw.kind === "pet" ? id : 0,
+        name: String(raw.name || match?.itemName || "").trim(),
+      })
+    }
+    return { name: group.name, entries }
+  })
+  return { groups: resolvedGroups, skipped }
+}
+
+function mergeImportedShoppingRules(list, entries, maxBuyoutCopper) {
+  const existing = new Map(
+    list.rules.map((rule) => [importedRuleKey(rule), rule])
+  )
+  let added = 0
+  let duplicates = 0
+  for (const entry of entries) {
+    const key = importedRuleKey(entry)
+    const current = existing.get(key)
+    if (current) {
+      duplicates += 1
+      if (entry.name && !current.name) current.name = entry.name
+      if (maxBuyoutCopper > 0) current.maxBuyoutCopper = maxBuyoutCopper
+      continue
+    }
+    const rule = {
+      id: newAhId("rule", entry.name || key),
+      kind: entry.kind,
+      itemId: entry.itemId,
+      petSpeciesId: entry.petSpeciesId,
+      name: entry.name,
+      maxBuyoutCopper,
+      minItemLevel: 0,
+      maxItemLevel: 0,
+      minQuality: -1,
+    }
+    list.rules.push(rule)
+    existing.set(key, rule)
+    added += 1
+  }
+  list.updatedAt = new Date().toISOString()
+  return { added, duplicates }
+}
+
+async function importShoppingListGroup() {
+  if (!ahImportStatus || !ahImportText) return
+  const active = shoppingListById()
+  if (!active && ahImportDestination?.value !== "new") {
+    throw new Error("Choose a shopping list before importing into it.")
+  }
+  ahImportStatus.textContent = "Reading pasted group…"
+  const parsed = await window.aaa.parseShoppingListImport({
+    text: ahImportText.value,
+    source: ahImportSource?.value || "auto",
+  })
+  const needsItemNames = parsed.groups.some((group) =>
+    group.entries.some((entry) => entry.kind !== "pet" && !entry.name)
+  )
+  const needsPetNames = parsed.groups.some((group) =>
+    group.entries.some((entry) => entry.kind === "pet" && !entry.name)
+  )
+  const [itemNames, petNames] = await Promise.all([
+    needsItemNames ? fetchItemNames() : Promise.resolve(itemSearchCache || []),
+    needsPetNames ? fetchPetNames() : Promise.resolve(petSearchCache || []),
+  ])
+  const resolved = resolveImportedShoppingEntries(
+    parsed.groups,
+    itemNames,
+    petNames
+  )
+  const maxBuyoutCopper = ahGoldToCopper(ahImportPrice?.value)
+  let added = 0
+  let duplicates = 0
+  let created = 0
+
+  if (ahImportDestination?.value === "new") {
+    for (const group of resolved.groups) {
+      if (!group.entries.length) continue
+      const now = new Date().toISOString()
+      const name = uniqueShoppingListName(group.name)
+      const list = {
+        id: newAhId("list", name),
+        name,
+        rules: [],
+        createdAt: now,
+        updatedAt: now,
+      }
+      state.shoppingLists.lists.push(list)
+      const result = mergeImportedShoppingRules(
+        list,
+        group.entries,
+        maxBuyoutCopper
+      )
+      added += result.added
+      duplicates += result.duplicates
+      created += 1
+      activeShoppingListId = list.id
+    }
+  } else {
+    const result = mergeImportedShoppingRules(
+      active,
+      resolved.groups.flatMap((group) => group.entries),
+      maxBuyoutCopper
+    )
+    added = result.added
+    duplicates = result.duplicates
+  }
+
+  if (!added && !duplicates) {
+    throw new Error(
+      "No exact items could be resolved. Try item IDs or exact item names."
+    )
+  }
+  await saveShoppingLists()
+  ahImportText.value = ""
+  ahImportStatus.textContent = `Imported ${added.toLocaleString()} item${
+    added === 1 ? "" : "s"
+  }${
+    created
+      ? ` into ${created.toLocaleString()} new list${created === 1 ? "" : "s"}`
+      : ""
+  } · ${duplicates.toLocaleString()} duplicate${
+    duplicates === 1 ? "" : "s"
+  } merged · ${resolved.skipped.toLocaleString()} unresolved`
+  showToast(
+    `Imported ${added.toLocaleString()} shopping-list items.`,
+    "success"
+  )
+  showShoppingListPanel("items")
+}
+
 function renderShoppingListManager() {
   if (!ahManagerListButtons || !ahRules) return
   const lists = state.shoppingLists?.lists || []
@@ -6125,6 +6343,7 @@ function renderShoppingListManager() {
     button.textContent = `${list.name} (${list.rules.length})`
     button.addEventListener("click", () => {
       activeShoppingListId = list.id
+      activeShoppingListPanel = "items"
       renderShoppingListManager()
     })
     ahManagerListButtons.appendChild(button)
@@ -6133,6 +6352,7 @@ function renderShoppingListManager() {
   ahListEditor.hidden = !active
   ahListEditorEmpty.hidden = Boolean(active)
   if (!active) return
+  showShoppingListPanel(activeShoppingListPanel)
   ahEditListName.value = active.name
   const search = String(ahRuleSearch?.value || "")
     .trim()
@@ -6326,6 +6546,7 @@ function setupAuctionHouseEvents() {
     }
     state.shoppingLists.lists.push(list)
     activeShoppingListId = list.id
+    activeShoppingListPanel = "items"
     ahNewListName.value = ""
     await saveShoppingLists()
   })
@@ -6351,6 +6572,7 @@ function setupAuctionHouseEvents() {
       (entry) => entry.id !== list.id
     )
     activeShoppingListId = state.shoppingLists.lists[0]?.id || ""
+    activeShoppingListPanel = "items"
     await saveShoppingLists()
   })
   ahAddRuleForm?.addEventListener("submit", async (event) => {
@@ -6389,6 +6611,7 @@ function setupAuctionHouseEvents() {
     ahRuleTarget.value = ""
     ahRulePrice.value = ""
     await saveShoppingLists()
+    showShoppingListPanel("items")
   })
   ahRuleTarget?.addEventListener("input", async () => {
     const cache =
@@ -6402,6 +6625,27 @@ function setupAuctionHouseEvents() {
     ahRuleSuggestions.replaceChildren()
   })
   ahRuleSearch?.addEventListener("input", renderShoppingListManager)
+  for (const button of ahListEditorTabs) {
+    button.addEventListener("click", () => {
+      showShoppingListPanel(button.dataset.ahListEditorTab)
+      if (button.dataset.ahListEditorTab === "add") ahRuleTarget?.focus()
+      if (button.dataset.ahListEditorTab === "import") ahImportText?.focus()
+    })
+  }
+  ahImportGroupForm?.addEventListener("submit", async (event) => {
+    event.preventDefault()
+    const submit = ahImportGroupForm.querySelector('button[type="submit"]')
+    if (submit) submit.disabled = true
+    try {
+      await importShoppingListGroup()
+    } catch (error) {
+      const message = `Import failed: ${error.message || error}`
+      if (ahImportStatus) ahImportStatus.textContent = message
+      showToast(message, "error", 5000)
+    } finally {
+      if (submit) submit.disabled = false
+    }
+  })
 }
 
 function initializeAuctionHouse() {

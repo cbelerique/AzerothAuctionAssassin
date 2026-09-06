@@ -7,6 +7,7 @@ const https = require("https")
 const { Worker } = require("node:worker_threads")
 const { fetch } = require("undici")
 const { importTsmItems } = require("./tsm-import")
+const { parseShoppingListImport } = require("./shopping-list-import")
 const { archiveSourceAsync } = require("./source-archive")
 const {
   defaultAlertScenarios,
@@ -913,6 +914,10 @@ function setupIpc() {
     writeJson(FILES.shoppingLists, normalized)
     saveBackup("shoppingLists", normalized)
     return normalized
+  })
+
+  ipcMain.handle("parse-shopping-list-import", (_event, payload = {}) => {
+    return parseShoppingListImport(payload.text, payload.source)
   })
 
   ipcMain.handle("query-auction-house", async (_event, payload = {}) => {
