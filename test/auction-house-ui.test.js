@@ -43,7 +43,31 @@ assert.match(css, /body:has\(\.view\[data-view="market"\]\.active\)/)
 assert.match(renderer, /label: "Type \/ Subtype"/)
 assert.match(renderer, /label: "iLvl"/)
 assert.match(renderer, /label: "QTY"/)
+assert.match(renderer, /label: "Item Name"/)
+assert.match(renderer, /label: "Vendor Buy"/)
+assert.match(renderer, /defaultDirection: "desc"/)
+assert.match(renderer, /aaa\.auctionHouseView\.v2/)
+assert.match(renderer, /selectedListIds: ahMode === "market"/)
+assert.match(renderer, /field\.hidden = scope !== "common" && scope !== ahMode/)
 assert.match(renderer, /Low:[\s\S]*\\nMean:[\s\S]*\\nMedian:[\s\S]*\\nHigh:/)
+
+const vendorColumnStart = renderer.indexOf(
+  'if (ahMode === "vendor") {\n    return [',
+  renderer.indexOf("function ahResultColumns")
+)
+const vendorColumnEnd = renderer.indexOf(
+  "  const columns = [",
+  vendorColumnStart
+)
+assert.notEqual(vendorColumnStart, -1)
+assert.notEqual(vendorColumnEnd, -1)
+const vendorColumns = renderer.slice(vendorColumnStart, vendorColumnEnd)
+assert.deepEqual(
+  Array.from(vendorColumns.matchAll(/label: "([^"]+)"/g), (match) => match[1]),
+  ["Item Name", "Buy Out", "Vendor Buy", "QTY", "Profit"]
+)
+assert.doesNotMatch(vendorColumns, /TSM|sale rate|Auction age|Data age/)
+assert.match(vendorColumns, /key: "quantity",[\s\S]*?defaultDirection: "desc"/)
 
 const ids = Array.from(html.matchAll(/\bid="([^"]+)"/g), (match) => match[1])
 assert.equal(new Set(ids).size, ids.length, "HTML IDs must stay unique")

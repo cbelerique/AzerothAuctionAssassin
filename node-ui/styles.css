@@ -2779,6 +2779,10 @@ body.realm-drawer-open {
   gap: 10px;
 }
 
+[data-ah-filter-field][hidden] {
+  display: none;
+}
+
 .ah-field-wide {
   grid-column: 1 / -1;
 }

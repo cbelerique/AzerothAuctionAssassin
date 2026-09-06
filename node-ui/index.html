@@ -1481,7 +1481,9 @@
                 <div class="ah-panel-heading">
                   <div>
                     <h3 id="ah-filter-title">Filter auctions</h3>
-                    <small>Every active filter is combined.</small>
+                    <small id="ah-filter-subtitle"
+                      >Every active filter is combined.</small
+                    >
                   </div>
                   <button
                     type="button"
@@ -1494,29 +1496,29 @@
                 </div>
                 <form id="ah-filter-form">
                   <div class="ah-field-grid">
-                    <label
+                    <label data-ah-filter-field="common"
                       >Realm<select id="ah-realm">
                         <option value="">All saved realms</option>
                       </select></label
                     >
-                    <label
+                    <label data-ah-filter-field="common"
                       >Item type<select id="ah-class">
                         <option value="">All item types</option>
                       </select></label
                     >
-                    <label
+                    <label data-ah-filter-field="common"
                       >Subtype<select id="ah-subclass" disabled>
                         <option value="">All subtypes</option>
                       </select></label
                     >
-                    <label
+                    <label data-ah-filter-field="common"
                       >Minimum quantity<input
                         id="ah-min-quantity"
                         type="number"
                         min="0"
                         placeholder="Any"
                     /></label>
-                    <label
+                    <label data-ah-filter-field="common"
                       >Minimum buyout (gold)<input
                         id="ah-min-buyout"
                         type="number"
@@ -1524,7 +1526,7 @@
                         step="0.01"
                         placeholder="No minimum"
                     /></label>
-                    <label
+                    <label data-ah-filter-field="common"
                       >Maximum buyout (gold)<input
                         id="ah-max-buyout"
                         type="number"
@@ -1534,9 +1536,11 @@
                     /></label>
                   </div>
                   <details class="ah-advanced">
-                    <summary>Market, profit, and item-level filters</summary>
+                    <summary id="ah-advanced-label">
+                      Market, profit, and item-level filters
+                    </summary>
                     <div class="ah-field-grid">
-                      <label
+                      <label data-ah-filter-field="market"
                         >Minimum discount %<input
                           id="ah-min-discount"
                           type="number"
@@ -1545,7 +1549,7 @@
                           step="0.1"
                           placeholder="Any"
                       /></label>
-                      <label
+                      <label data-ah-filter-field="market"
                         >Minimum market profit (gold)<input
                           id="ah-min-profit"
                           type="number"
@@ -1553,7 +1557,7 @@
                           step="0.01"
                           placeholder="Any"
                       /></label>
-                      <label
+                      <label data-ah-filter-field="market"
                         >Minimum TSM sale rate %<input
                           id="ah-min-sale-rate"
                           type="number"
@@ -1562,7 +1566,7 @@
                           step="0.1"
                           placeholder="Any"
                       /></label>
-                      <label
+                      <label data-ah-filter-field="vendor"
                         >Minimum vendor profit (gold)<input
                           id="ah-min-vendor-profit"
                           type="number"
@@ -1570,14 +1574,14 @@
                           step="0.01"
                           placeholder="Any"
                       /></label>
-                      <label
+                      <label data-ah-filter-field="common"
                         >Minimum item level<input
                           id="ah-min-ilvl"
                           type="number"
                           min="0"
                           placeholder="Any"
                       /></label>
-                      <label
+                      <label data-ah-filter-field="common"
                         >Maximum item level<input
                           id="ah-max-ilvl"
                           type="number"
@@ -1588,7 +1592,7 @@
                   </details>
 
                   <div class="ah-filter-footer">
-                    <label
+                    <label data-ah-filter-field="common"
                       >Results<select id="ah-limit">
                         <option value="100">100</option>
                         <option value="250">250</option>

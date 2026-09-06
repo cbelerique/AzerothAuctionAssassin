@@ -2001,6 +2001,9 @@ const ahListCheckboxes = getElement("ah-list-checkboxes")
 const ahOpenFilters = getElement("ah-open-filters")
 const ahCloseFilters = getElement("ah-close-filters")
 const ahFilterDrawer = getElement("ah-filter-drawer")
+const ahFilterTitle = getElement("ah-filter-title")
+const ahFilterSubtitle = getElement("ah-filter-subtitle")
+const ahAdvancedLabel = getElement("ah-advanced-label")
 const ahFilterCount = getElement("ah-filter-count")
 const ahOpenLists = getElement("ah-open-lists")
 const ahListCount = getElement("ah-list-count")
@@ -5469,11 +5472,30 @@ function renderMarketBrowseResults(result) {
   ).toLocaleString()} current items have WoW type information.`
 }
 
-const AH_VIEW_STORAGE_KEY = "aaa.auctionHouseView.v1"
+const AH_VIEW_STORAGE_KEY = "aaa.auctionHouseView.v2"
+const LEGACY_AH_VIEW_STORAGE_KEY = "aaa.auctionHouseView.v1"
 const AH_MODE_TITLES = {
   all: "Full Auction House",
   market: "Market Deals",
   vendor: "Vendoring",
+}
+
+const AH_MODE_FILTER_COPY = {
+  all: {
+    title: "Filter Auction House",
+    subtitle: "Raw auction filters are combined.",
+    advanced: "Item-level filters",
+  },
+  market: {
+    title: "Filter Market Deals",
+    subtitle: "Market filters and selected shopping lists are combined.",
+    advanced: "Market and item-level filters",
+  },
+  vendor: {
+    title: "Filter Vendoring",
+    subtitle: "Vendor filters are saved independently.",
+    advanced: "Vendor and item-level filters",
+  },
 }
 
 function ahGoldToCopper(value) {
@@ -5487,9 +5509,24 @@ function selectedAhListIds() {
   ).map((input) => input.dataset.ahListId)
 }
 
-function readAhSavedView() {
+function ahViewStorageKey(mode = ahMode) {
+  return `${AH_VIEW_STORAGE_KEY}.${mode}`
+}
+
+function defaultAhSort(mode = ahMode) {
+  if (mode === "vendor") return { key: "vendorProfit", direction: "desc" }
+  if (mode === "market") {
+    return { key: "estimatedProfit", direction: "desc" }
+  }
+  return { key: "buyout", direction: "asc" }
+}
+
+function readAhSavedView(mode = ahMode) {
   try {
-    return JSON.parse(localStorage.getItem(AH_VIEW_STORAGE_KEY) || "{}")
+    const stored = localStorage.getItem(ahViewStorageKey(mode))
+    const legacy =
+      mode === "all" ? localStorage.getItem(LEGACY_AH_VIEW_STORAGE_KEY) : null
+    return JSON.parse(stored || legacy || "{}")
   } catch {
     return {}
   }
@@ -5514,23 +5551,35 @@ function ahViewInputs() {
   }
 }
 
-function saveAhView() {
+function saveAhView(mode = ahMode) {
   const values = {}
   for (const [key, element] of Object.entries(ahViewInputs())) {
     values[key] = element?.dataset?.pendingValue || element?.value || ""
   }
   localStorage.setItem(
-    AH_VIEW_STORAGE_KEY,
+    ahViewStorageKey(mode),
     JSON.stringify({
       values,
-      selectedListIds: selectedAhListIds(),
+      selectedListIds: mode === "market" ? selectedAhListIds() : [],
       sort: ahSort,
     })
   )
 }
 
-function restoreAhView() {
-  const saved = readAhSavedView()
+function clearAhViewInputs() {
+  for (const [key, input] of Object.entries(ahViewInputs())) {
+    if (!input) continue
+    input.value = key === "limit" ? "500" : ""
+    delete input.dataset.pendingValue
+  }
+  ahListCheckboxes?.querySelectorAll("[data-ah-list-id]").forEach((input) => {
+    input.checked = false
+  })
+}
+
+function restoreAhView(mode = ahMode) {
+  clearAhViewInputs()
+  const saved = readAhSavedView(mode)
   for (const [key, value] of Object.entries(saved.values || {})) {
     const element = ahViewInputs()[key]
     if (!element) continue
@@ -5544,6 +5593,7 @@ function restoreAhView() {
       element.dataset.pendingValue = restored
     }
   }
+  ahSort = defaultAhSort(mode)
   if (saved.sort?.key) {
     ahSort = {
       key: String(saved.sort.key),
@@ -5551,10 +5601,30 @@ function restoreAhView() {
     }
   }
   populateAhSubtypes()
-  const selected = new Set((saved.selectedListIds || []).map(String))
+  const selected = new Set(
+    mode === "market" ? (saved.selectedListIds || []).map(String) : []
+  )
   ahListCheckboxes?.querySelectorAll("[data-ah-list-id]").forEach((input) => {
     input.checked = selected.has(input.dataset.ahListId)
   })
+}
+
+function syncAhModeUi() {
+  const copy = AH_MODE_FILTER_COPY[ahMode] || AH_MODE_FILTER_COPY.all
+  if (ahFilterTitle) ahFilterTitle.textContent = copy.title
+  if (ahFilterSubtitle) ahFilterSubtitle.textContent = copy.subtitle
+  if (ahAdvancedLabel) ahAdvancedLabel.textContent = copy.advanced
+  for (const field of document.querySelectorAll("[data-ah-filter-field]")) {
+    const scope = field.dataset.ahFilterField
+    field.hidden = scope !== "common" && scope !== ahMode
+  }
+  if (ahOpenLists) ahOpenLists.hidden = ahMode !== "market"
+  if (ahManageRules) ahManageRules.hidden = ahMode !== "market"
+  ahModeButtons.forEach((button) =>
+    button.classList.toggle("active", button.dataset.ahMode === ahMode)
+  )
+  if (ahResultTitle) ahResultTitle.textContent = AH_MODE_TITLES[ahMode]
+  renderAhActiveFilters()
 }
 
 function populateAhRealms() {
@@ -5667,7 +5737,7 @@ function renderAhListChoices() {
 }
 
 function ahFilterPayload() {
-  return {
+  const filters = {
     query: ahQuery?.value || "",
     connectedRealmId: ahRealm?.value || null,
     classId: ahClass?.dataset?.pendingValue || ahClass?.value || null,
@@ -5675,13 +5745,18 @@ function ahFilterPayload() {
     minQuantity: ahMinQuantity?.value || 0,
     minBuyoutCopper: ahGoldToCopper(ahMinBuyout?.value),
     maxBuyoutCopper: ahGoldToCopper(ahMaxBuyout?.value),
-    minDiscountPercent: ahMinDiscount?.value || 0,
-    minProfitCopper: ahGoldToCopper(ahMinProfit?.value),
-    minSaleRate: Math.max(0, Number(ahMinSaleRate?.value || 0)) / 100,
-    minVendorProfitCopper: ahGoldToCopper(ahMinVendorProfit?.value),
     minItemLevel: ahMinIlvl?.value || 0,
     maxItemLevel: ahMaxIlvl?.value || 0,
   }
+  if (ahMode === "market") {
+    filters.minDiscountPercent = ahMinDiscount?.value || 0
+    filters.minProfitCopper = ahGoldToCopper(ahMinProfit?.value)
+    filters.minSaleRate = Math.max(0, Number(ahMinSaleRate?.value || 0)) / 100
+  }
+  if (ahMode === "vendor") {
+    filters.minVendorProfitCopper = ahGoldToCopper(ahMinVendorProfit?.value)
+  }
+  return filters
 }
 
 function renderAhActiveFilters() {
@@ -5705,18 +5780,27 @@ function renderAhActiveFilters() {
     [ahMinQuantity?.value, `Quantity ≥ ${ahMinQuantity?.value}`],
     [ahMinBuyout?.value, `Buyout ≥ ${ahMinBuyout?.value}g`],
     [ahMaxBuyout?.value, `Buyout ≤ ${ahMaxBuyout?.value}g`],
-    [ahMinDiscount?.value, `Discount ≥ ${ahMinDiscount?.value}%`],
-    [ahMinProfit?.value, `Market profit ≥ ${ahMinProfit?.value}g`],
-    [ahMinSaleRate?.value, `Sale rate ≥ ${ahMinSaleRate?.value}%`],
-    [ahMinVendorProfit?.value, `Vendor profit ≥ ${ahMinVendorProfit?.value}g`],
     [ahMinIlvl?.value, `Item level ≥ ${ahMinIlvl?.value}`],
     [ahMaxIlvl?.value, `Item level ≤ ${ahMaxIlvl?.value}`],
   ]
+  if (ahMode === "market") {
+    textValues.push(
+      [ahMinDiscount?.value, `Discount ≥ ${ahMinDiscount?.value}%`],
+      [ahMinProfit?.value, `Market profit ≥ ${ahMinProfit?.value}g`],
+      [ahMinSaleRate?.value, `Sale rate ≥ ${ahMinSaleRate?.value}%`]
+    )
+  }
+  if (ahMode === "vendor") {
+    textValues.push([
+      ahMinVendorProfit?.value,
+      `Vendor profit ≥ ${ahMinVendorProfit?.value}g`,
+    ])
+  }
   for (const [enabled, label] of textValues) {
     if (String(enabled || "").trim()) chips.push(label)
   }
   const filterCount = chips.length
-  const selected = new Set(selectedAhListIds())
+  const selected = new Set(ahMode === "market" ? selectedAhListIds() : [])
   for (const list of state.shoppingLists?.lists || []) {
     if (selected.has(list.id)) chips.push(`List: ${list.name}`)
   }
@@ -5776,6 +5860,42 @@ function setAhBusy(busy) {
 }
 
 function ahResultColumns() {
+  if (ahMode === "vendor") {
+    return [
+      {
+        key: "itemName",
+        label: "Item Name",
+        display: (row) =>
+          marketCell(
+            row.itemName,
+            marketRealmNames(row.realmNames),
+            wowheadItemUrl(row.itemId)
+          ),
+      },
+      {
+        key: "buyout",
+        label: "Buy Out",
+        display: (row) => marketCell(formatMarketCopper(row.buyout)),
+      },
+      {
+        key: "vendorValue",
+        label: "Vendor Buy",
+        display: (row) => marketCell(formatMarketCopper(row.vendorValue)),
+      },
+      {
+        key: "quantity",
+        label: "QTY",
+        defaultDirection: "desc",
+        display: (row) => marketCell(Number(row.quantity).toLocaleString()),
+      },
+      {
+        key: "vendorProfit",
+        label: "Profit",
+        display: (row) => marketCell(formatMarketCopper(row.vendorProfit)),
+      },
+    ]
+  }
+
   const columns = [
     {
       key: "itemName",
@@ -5826,6 +5946,7 @@ function ahResultColumns() {
     {
       key: "quantity",
       label: "QTY",
+      defaultDirection: "desc",
       display: (row) =>
         marketCell(
           Number(row.quantity).toLocaleString(),
@@ -5834,57 +5955,45 @@ function ahResultColumns() {
           }`
         ),
     },
-    {
-      key: "marketValue",
-      label: "TSM value",
-      display: (row) =>
-        marketCell(
-          formatMarketCopper(row.marketValue),
-          row.marketValue
-            ? `Best saved sell realm: ${marketRealmNames(row.sellRealmNames)}`
-            : "No TSM market value"
-        ),
-    },
-    {
-      key: "discountPercent",
-      label: "Discount",
-      display: (row) =>
-        marketCell(
-          row.marketValue ? `${Number(row.discountPercent).toFixed(1)}%` : "—"
-        ),
-    },
-    {
-      key: "estimatedProfit",
-      label: "Market profit",
-      display: (row) =>
-        marketCell(
-          row.marketValue ? formatMarketCopper(row.estimatedProfit) : "—"
-        ),
-    },
-    {
-      key: "saleRate",
-      label: "TSM sale rate",
-      display: (row) =>
-        marketCell(
-          row.saleRate ? formatMarketPercent(row.saleRate) : "—",
-          row.soldPerDay ? `${row.soldPerDay} sold/day regionally` : ""
-        ),
-    },
   ]
-  if (
-    ahMode === "vendor" ||
-    (ahData?.rows || []).some((row) => row.vendorValue || row.vendorProfit)
-  ) {
+
+  if (ahMode === "market") {
     columns.push(
       {
-        key: "vendorValue",
-        label: "Vendor / item",
-        display: (row) => marketCell(formatMarketCopper(row.vendorValue)),
+        key: "marketValue",
+        label: "TSM value",
+        display: (row) =>
+          marketCell(
+            formatMarketCopper(row.marketValue),
+            row.marketValue
+              ? `Best saved sell realm: ${marketRealmNames(row.sellRealmNames)}`
+              : "No TSM market value"
+          ),
       },
       {
-        key: "vendorProfit",
-        label: "Vendor profit",
-        display: (row) => marketCell(formatMarketCopper(row.vendorProfit)),
+        key: "discountPercent",
+        label: "Discount",
+        display: (row) =>
+          marketCell(
+            row.marketValue ? `${Number(row.discountPercent).toFixed(1)}%` : "—"
+          ),
+      },
+      {
+        key: "estimatedProfit",
+        label: "Market profit",
+        display: (row) =>
+          marketCell(
+            row.marketValue ? formatMarketCopper(row.estimatedProfit) : "—"
+          ),
+      },
+      {
+        key: "saleRate",
+        label: "TSM sale rate",
+        display: (row) =>
+          marketCell(
+            row.saleRate ? formatMarketPercent(row.saleRate) : "—",
+            row.soldPerDay ? `${row.soldPerDay} sold/day regionally` : ""
+          ),
       }
     )
   }
@@ -5925,9 +6034,11 @@ function renderAuctionHouseResults() {
       ahSort = {
         key: column.key,
         direction:
-          ahSort.key === column.key && ahSort.direction === "asc"
-            ? "desc"
-            : "asc",
+          ahSort.key === column.key
+            ? ahSort.direction === "asc"
+              ? "desc"
+              : "asc"
+            : column.defaultDirection || "asc",
       }
       runAuctionHouseQuery()
     })
@@ -5958,7 +6069,7 @@ async function runAuctionHouseQuery() {
     const result = await window.aaa.queryAuctionHouse({
       region,
       logic: ahMode,
-      selectedListIds: selectedAhListIds(),
+      selectedListIds: ahMode === "market" ? selectedAhListIds() : [],
       filters: ahFilterPayload(),
       sort: ahSort,
       limit: Number(ahLimit?.value || 500),
@@ -6132,37 +6243,22 @@ function setupAuctionHouseEvents() {
   })
   for (const button of ahModeButtons) {
     button.addEventListener("click", () => {
+      if (button.dataset.ahMode === ahMode) return
+      saveAhView(ahMode)
+      closeAhDrawers()
       ahMode = button.dataset.ahMode || "all"
-      for (const entry of ahModeButtons) {
-        entry.classList.toggle("active", entry === button)
-      }
-      ahResultTitle.textContent = AH_MODE_TITLES[ahMode]
-      ahSort =
-        ahMode === "vendor"
-          ? { key: "vendorProfit", direction: "desc" }
-          : ahMode === "market"
-          ? { key: "estimatedProfit", direction: "desc" }
-          : { key: "buyout", direction: "asc" }
+      restoreAhView(ahMode)
+      syncAhModeUi()
       runAuctionHouseQuery()
     })
   }
   ahReset?.addEventListener("click", () => {
-    for (const [key, input] of Object.entries(ahViewInputs())) {
-      if (!input) continue
-      input.value = key === "limit" ? "500" : ""
-      delete input.dataset.pendingValue
-    }
-    ahListCheckboxes?.querySelectorAll("[data-ah-list-id]").forEach((input) => {
-      input.checked = false
-    })
-    ahMode = "all"
-    ahSort = { key: "buyout", direction: "asc" }
-    ahModeButtons.forEach((button) =>
-      button.classList.toggle("active", button.dataset.ahMode === "all")
-    )
-    ahResultTitle.textContent = AH_MODE_TITLES.all
-    localStorage.removeItem(AH_VIEW_STORAGE_KEY)
+    localStorage.removeItem(ahViewStorageKey(ahMode))
+    if (ahMode === "all") localStorage.removeItem(LEGACY_AH_VIEW_STORAGE_KEY)
+    clearAhViewInputs()
+    ahSort = defaultAhSort(ahMode)
     populateAhSubtypes()
+    syncAhModeUi()
     closeAhDrawers()
     runAuctionHouseQuery()
   })
@@ -6314,6 +6410,7 @@ function initializeAuctionHouse() {
   populateAhRealms()
   renderAhListChoices()
   restoreAhView()
+  syncAhModeUi()
   renderAhActiveFilters()
   renderShoppingListManager()
 }
